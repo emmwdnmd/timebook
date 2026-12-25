@@ -1,0 +1,386 @@
+@import "tailwindcss";
+
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* 默认对齐极简霜白，防止首次启动闪黑 */
+  --bg-base: #f3f6fb;
+  --bg-elevated: #ffffff;
+  --bg-card: rgba(255, 255, 255, 0.9);
+  --bg-card-solid: #ffffff;
+  --bg-input: #edf1f8;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #94a3b8;
+  --border-subtle: rgba(79, 70, 229, 0.13);
+  --border-strong: rgba(79, 70, 229, 0.38);
+  --neon-primary: #4f46e5;
+  --on-neon-primary: #ffffff;
+  --neon-secondary: #06b6d4;
+  --neon-expense: #e11d48;
+  --neon-income: #059669;
+  --neon-warn: #d97706;
+  --glow-primary: 0 4px 18px rgba(79, 70, 229, 0.2);
+  --glow-expense: 0 4px 14px rgba(225, 29, 72, 0.16);
+  --glow-income: 0 4px 14px rgba(5, 150, 105, 0.16);
+  --bg-radial-1: rgba(79, 70, 229, 0.08);
+  --bg-radial-2: rgba(6, 182, 212, 0.08);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Segoe UI", sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+.app-shell {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+  height: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-base);
+  background-image:
+    radial-gradient(circle at 12% 8%, var(--bg-radial-1), transparent 44%),
+    radial-gradient(circle at 90% 24%, var(--bg-radial-2), transparent 46%);
+  overflow: hidden;
+}
+
+.scroll-container {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-top: calc(var(--safe-top) + 12px);
+  padding-bottom: calc(var(--safe-bottom) + 116px);
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.scroll-container::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.neon-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.16s ease, transform 0.14s ease, box-shadow 0.16s ease;
+}
+
+.neon-card-accent {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+/* 全站按钮即时触控微反馈：按下瞬间有明确回弹，彻底消除“点了没反应”的迟钝感 */
+button:not(:disabled) {
+  touch-action: manipulation;
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease, background-color 0.16s ease, border-color 0.16s ease;
+}
+
+button:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+[data-glow="on"] .neon-card-accent {
+  box-shadow: var(--glow-primary);
+}
+
+[data-glow="on"] .neon-btn-glow {
+  box-shadow: var(--glow-primary);
+}
+
+[data-glow="on"] .neon-text-glow {
+  text-shadow: 0 0 12px color-mix(in srgb, var(--neon-primary) 42%, transparent);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 底部柔和渐变防穿透遮罩 + 5 栏极简悬浮液态水滴导航 */
+.bottom-nav-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 12px 12px calc(var(--safe-bottom) + 12px);
+  background: linear-gradient(
+    to top,
+    var(--bg-base) 58%,
+    color-mix(in srgb, var(--bg-base) 72%, transparent) 82%,
+    transparent 100%
+  );
+  z-index: 30;
+  pointer-events: none;
+}
+
+.bottom-nav {
+  position: relative;
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--bg-card-solid) 92%, transparent);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 26px;
+  padding: 6px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: center;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+}
+
+/* 液态水滴粘连拉丝 SVG 层（60fps 矢量无锯齿） */
+.liquid-nav-svg {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 6px;
+  width: calc(100% - 12px);
+  height: calc(100% - 12px);
+  pointer-events: none;
+  z-index: 1;
+  overflow: visible;
+}
+
+.nav-tab-btn {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 0;
+  gap: 2px;
+  border-radius: 20px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: color 0.18s ease, transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.nav-tab-btn-active {
+  transform: translateY(-1.5px) scale(1.06);
+}
+
+.nav-tab-btn:active {
+  transform: scale(0.92);
+}
+
+/* 切换页面零延迟轻盈过渡 */
+.tab-stage-enter {
+  animation: tabFadeLift 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes tabFadeLift {
+  from {
+    opacity: 0.45;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 萌宠生命动态动画 */
+.pet-breathe {
+  animation: petBreathe 3.2s ease-in-out infinite;
+}
+
+@keyframes petBreathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.025);
+  }
+}
+
+.pet-bounce-pop {
+  animation: petBouncePop 0.52s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes petBouncePop {
+  0% {
+    transform: scale(1) translateY(0);
+  }
+  30% {
+    transform: scale(1.14, 0.88) translateY(4px);
+  }
+  65% {
+    transform: scale(0.94, 1.08) translateY(-14px);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+.pet-shiver {
+  animation: petShiver 1.8s ease-in-out infinite;
+}
+
+@keyframes petShiver {
+  0%,
+  100% {
+    transform: translateX(0) translateY(2px);
+  }
+  20% {
+    transform: translateX(-2px) translateY(3px);
+  }
+  40% {
+    transform: translateX(2px) translateY(2px);
+  }
+  60% {
+    transform: translateX(-1.5px) translateY(3px);
+  }
+  80% {
+    transform: translateX(1.5px) translateY(2px);
+  }
+}
+
+.pet-float-ghost {
+  animation: petFloatGhost 2.8s ease-in-out infinite;
+}
+
+@keyframes petFloatGhost {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+/* 右下角悬浮极简霓虹快记按钮 */
+.floating-add-btn {
+  position: absolute;
+  right: 16px;
+  bottom: calc(var(--safe-bottom) + 86px);
+  z-index: 35;
+  width: 50px;
+  height: 50px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, var(--neon-primary), var(--neon-secondary));
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.2s ease;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--neon-primary) 42%, transparent);
+}
+
+.floating-add-btn:active {
+  transform: scale(0.92);
+}
+
+.neon-pill {
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  transition: all 0.16s ease;
+}
+
+.neon-pill-active {
+  border-color: var(--neon-primary);
+  color: var(--neon-primary);
+  background: color-mix(in srgb, var(--neon-primary) 13%, transparent);
+}
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(10, 15, 28, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.sheet-panel {
+  width: 100%;
+  max-width: 520px;
+  max-height: 92vh;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border-strong);
+  border-top-left-radius: 28px;
+  border-top-right-radius: 28px;
+  padding-bottom: calc(var(--safe-bottom) + 16px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: sheetSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(36px);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.toast-banner {
+  position: fixed;
+  top: calc(var(--safe-top) + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  max-width: calc(100% - 32px);
+  width: max-content;
+  background: var(--bg-card-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: 9999px;
+  padding: 10px 16px;
+  font-size: 13px;
+  color: var(--text-primary);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18), var(--glow-primary);
+  animation: toastIn 0.2s ease;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -12px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}

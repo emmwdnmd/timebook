@@ -1,0 +1,17 @@
+{
+  "name": "时光记本",
+  "short_name": "时光记本",
+  "description": "本地优先极简自动记账本，支持自动读取、AI复盘、萌宠陪伴与局域网多人共账",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#FDF7EB",
+  "theme_color": "#F3F6FB",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

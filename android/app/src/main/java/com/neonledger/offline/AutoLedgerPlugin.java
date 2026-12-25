@@ -1,0 +1,802 @@
+package com.neonledger.offline;
+
+import android.Manifest;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.provider.Telephony;
+import android.text.TextUtils;
+
+import androidx.annotation.NonNull;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
+import androidx.fragment.app.FragmentActivity;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+
+/**
+ * Capacitor 原生桥接插件（v3.5 零无障碍版）：
+ * 1) 通知监听 / 短信读取 / 相册截屏读取 / 电池白名单 / 悬浮窗权限管理；
+ * 2) 原生 BiometricPrompt 指纹识别锁；
+ * 3) 原生 HTTPS POST JSON（绕过 Android WebView CORS，彻底打通智谱等全厂商 AI API）；
+ * 4) 三指截屏双引擎识账 + 侧边快捷悬浮条 + 顶部审核弹窗控制；
+ * 5) 局域网免服务器 NSD 发现与临时 Socket 双向加密同步。
+ */
+@CapacitorPlugin(
+        name = "AutoLedger",
+        permissions = {
+                @Permission(
+                        alias = "sms",
+                        strings = {
+                                Manifest.permission.READ_SMS,
+                                Manifest.permission.RECEIVE_SMS
+                        }
+                ),
+                @Permission(
+                        alias = "postNotifications",
+                        strings = {
+                                Manifest.permission.POST_NOTIFICATIONS
+                        }
+                ),
+                @Permission(
+                        alias = "mediaImages33",
+                        strings = {
+                                Manifest.permission.READ_MEDIA_IMAGES
+                        }
+                ),
+                @Permission(
+                        alias = "mediaImagesLegacy",
+                        strings = {
+                                Manifest.permission.READ_EXTERNAL_STORAGE
+                        }
+                )
+        }
+)
+public class AutoLedgerPlugin extends Plugin {
+
+    private static final Pattern SMS_FINANCE_HINT = Pattern.compile(
+            "消费|支出|扣款|支付|转出|转入|收入|入账|到账|退款|刷卡|工资|代发|银行|财付通|支付宝|银联|花呗|充值|缴费|交费"
+    );
+    private static final Pattern SMS_NOISE_HINT = Pattern.compile("验证码|动态码|校验码|请勿泄露");
+    private static final Pattern AMOUNT_NUM = Pattern.compile("\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?");
+
+    private final ExecutorService networkExecutor = Executors.newCachedThreadPool();
+    private LanSyncServer lanSyncServer;
+
+    @Override
+    public void load() {
+        super.load();
+        lanSyncServer = new LanSyncServer(getContext());
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (lanSyncServer != null) {
+            lanSyncServer.stop();
+        }
+        networkExecutor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    @PluginMethod
+    public void getPermissionStatus(PluginCall call) {
+        Context ctx = getContext();
+        JSObject ret = new JSObject();
+        ret.put("notificationListenerEnabled", isNotificationListenerEnabled(ctx));
+        ret.put("smsPermissionGranted", hasSmsPermission(ctx));
+        ret.put("mediaImagesPermissionGranted", FloatingCaptureService.hasMediaImagesPermission(ctx));
+        ret.put("ignoringBatteryOptimizations", isIgnoringBatteryOptimizations(ctx));
+        ret.put("overlayPermissionGranted", Settings.canDrawOverlays(ctx));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openNotificationListenerSettings(PluginCall call) {
+        Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(intent);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openOverlaySettings(PluginCall call) {
+        Context ctx = getContext();
+        Intent intent = new Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + ctx.getPackageName())
+        );
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(intent);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openAppDetailsSettings(PluginCall call) {
+        Context ctx = getContext();
+        Intent intent = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + ctx.getPackageName())
+        );
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(intent);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(fallback);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void requestSmsPermissions(PluginCall call) {
+        if (hasSmsPermission(getContext())) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("sms", call, "smsPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void smsPermissionCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        boolean granted = getPermissionState("sms") == PermissionState.GRANTED
+                || hasSmsPermission(getContext());
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestMediaImagesPermission(PluginCall call) {
+        if (FloatingCaptureService.hasMediaImagesPermission(getContext())) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        String alias = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? "mediaImages33"
+                : "mediaImagesLegacy";
+        requestPermissionForAlias(alias, call, "mediaImagesPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void mediaImagesPermissionCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        boolean granted = FloatingCaptureService.hasMediaImagesPermission(getContext());
+        if (granted) {
+            FloatingCaptureService.syncServiceState(getContext());
+        }
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void consumePendingEvents(PluginCall call) {
+        JSONArray pending = AutoEventStore.consumeAll(getContext());
+        JSArray out = new JSArray();
+        for (int i = 0; i < pending.length(); i++) {
+            JSONObject obj = pending.optJSONObject(i);
+            if (obj != null) {
+                try {
+                    out.put(JSObject.fromJSONObject(obj));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("events", out);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void scanRecentSms(PluginCall call) {
+        Context ctx = getContext();
+        if (!hasSmsPermission(ctx)) {
+            call.reject("未授予读取短信权限");
+            return;
+        }
+
+        int days = call.getInt("days", 14);
+        if (days < 1) days = 1;
+        if (days > 365) days = 365;
+        long sinceMs = System.currentTimeMillis() - (days * 86400_000L);
+
+        JSArray events = new JSArray();
+        Cursor cursor = null;
+        try {
+            String[] projection = new String[]{
+                    Telephony.Sms._ID,
+                    Telephony.Sms.THREAD_ID,
+                    Telephony.Sms.ADDRESS,
+                    Telephony.Sms.BODY,
+                    Telephony.Sms.DATE
+            };
+            String selection = Telephony.Sms.DATE + " >= ?";
+            String[] selectionArgs = new String[]{String.valueOf(sinceMs)};
+
+            cursor = ctx.getContentResolver().query(
+                    Telephony.Sms.Inbox.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    Telephony.Sms.DATE + " DESC"
+            );
+
+            if (cursor != null) {
+                int idxId = cursor.getColumnIndex(Telephony.Sms._ID);
+                int idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID);
+                int idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS);
+                int idxBody = cursor.getColumnIndex(Telephony.Sms.BODY);
+                int idxDate = cursor.getColumnIndex(Telephony.Sms.DATE);
+
+                int scanned = 0;
+                while (cursor.moveToNext() && scanned < 600) {
+                    scanned++;
+                    String addr = idxAddr >= 0 ? cursor.getString(idxAddr) : "";
+                    String body = idxBody >= 0 ? cursor.getString(idxBody) : "";
+                    long ts = idxDate >= 0 ? cursor.getLong(idxDate) : System.currentTimeMillis();
+                    String smsId = idxId >= 0 ? cursor.getString(idxId) : String.valueOf(ts);
+                    String threadId = idxThread >= 0 ? cursor.getString(idxThread) : "";
+
+                    if (body == null || body.trim().isEmpty()) continue;
+                    if (SMS_NOISE_HINT.matcher(body).find()) continue;
+                    if (!SMS_FINANCE_HINT.matcher(body).find() || !AMOUNT_NUM.matcher(body).find()) {
+                        continue;
+                    }
+
+                    JSObject item = new JSObject();
+                    item.put("id", "sms_" + smsId);
+                    item.put("source", "sms");
+                    item.put("packageOrSender", addr != null ? addr : "");
+                    item.put("threadId", threadId != null ? threadId : "");
+                    item.put("title", "");
+                    item.put("content", body.trim());
+                    item.put("timestamp", ts);
+                    events.put(item);
+                }
+            }
+        } catch (Exception e) {
+            call.reject("扫描短信异常: " + e.getMessage());
+            return;
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("events", events);
+        call.resolve(ret);
+    }
+
+    /**
+     * 一键跳转至系统短信 App 中对应的原短信会话（支持按号码、threadId 或按旧账单时间/正文反查发件人！）
+     */
+    @PluginMethod
+    public void openSmsMessage(PluginCall call) {
+        Context ctx = getContext();
+        String sender = call.getString("sender", "");
+        String threadId = call.getString("threadId", "");
+        String rawText = call.getString("rawText", "");
+        Long tsObj = call.getLong("timestamp", 0L);
+        long timestamp = tsObj != null ? tsObj : 0L;
+
+        if (sender == null) sender = "";
+        if (threadId == null) threadId = "";
+        sender = sender.trim();
+        threadId = threadId.trim();
+
+        // 兼容历史已入账的老短信账单：若未存发件号码/threadId，则利用短信权限按时间和正文片段实时反查！
+        if ((sender.isEmpty() || threadId.isEmpty()) && hasSmsPermission(ctx)) {
+            Cursor c = null;
+            try {
+                String[] proj = new String[]{
+                        Telephony.Sms.ADDRESS,
+                        Telephony.Sms.THREAD_ID,
+                        Telephony.Sms.BODY,
+                        Telephony.Sms.DATE
+                };
+                String sel = null;
+                String[] selArgs = null;
+                if (timestamp > 0) {
+                    sel = Telephony.Sms.DATE + " >= ? AND " + Telephony.Sms.DATE + " <= ?";
+                    selArgs = new String[]{
+                            String.valueOf(timestamp - 300_000L),
+                            String.valueOf(timestamp + 300_000L)
+                    };
+                }
+                c = ctx.getContentResolver().query(
+                        Telephony.Sms.Inbox.CONTENT_URI,
+                        proj,
+                        sel,
+                        selArgs,
+                        Telephony.Sms.DATE + " DESC"
+                );
+                if (c != null) {
+                    String probe = rawText != null ? rawText.replaceAll("\\s+", "") : "";
+                    String snippet = probe.length() > 14 ? probe.substring(0, 14) : probe;
+                    int idxA = c.getColumnIndex(Telephony.Sms.ADDRESS);
+                    int idxT = c.getColumnIndex(Telephony.Sms.THREAD_ID);
+                    int idxB = c.getColumnIndex(Telephony.Sms.BODY);
+                    int count = 0;
+                    while (c.moveToNext() && count < 80) {
+                        count++;
+                        String b = idxB >= 0 ? c.getString(idxB) : "";
+                        String bn = b != null ? b.replaceAll("\\s+", "") : "";
+                        if (snippet.isEmpty() || bn.contains(snippet) || (!bn.isEmpty() && probe.contains(bn.substring(0, Math.min(12, bn.length()))))) {
+                            if (sender.isEmpty() && idxA >= 0 && c.getString(idxA) != null) {
+                                sender = c.getString(idxA).trim();
+                            }
+                            if (threadId.isEmpty() && idxT >= 0 && c.getString(idxT) != null) {
+                                threadId = c.getString(idxT).trim();
+                            }
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) c.close();
+            }
+        }
+
+        String defaultSmsPkg = Telephony.Sms.getDefaultSmsPackage(ctx);
+        boolean opened = false;
+
+        // 策略 1：优先用默认短信 App + smsto:<发件号码>（在 iQOO OriginOS / vivo / 小米 / 华为等系统上最稳直达对应会话！）
+        if (!sender.isEmpty()) {
+            opened = tryStartActivity(ctx, buildSmsUriIntent("smsto:" + sender, defaultSmsPkg));
+            if (!opened) {
+                opened = tryStartActivity(ctx, buildSmsUriIntent("smsto:" + sender, null));
+            }
+            if (!opened) {
+                opened = tryStartActivity(ctx, buildSmsUriIntent("sms:" + sender, defaultSmsPkg));
+            }
+        }
+
+        // 策略 2：按系统会话 threadId 直达
+        if (!opened && !threadId.isEmpty()) {
+            Intent tidIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("content://mms-sms/conversations/" + threadId));
+            if (!TextUtils.isEmpty(defaultSmsPkg)) tidIntent.setPackage(defaultSmsPkg);
+            tidIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            opened = tryStartActivity(ctx, tidIntent);
+        }
+
+        // 策略 3：兜底打开系统默认短信 App
+        if (!opened && !TextUtils.isEmpty(defaultSmsPkg)) {
+            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(defaultSmsPkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                opened = tryStartActivity(ctx, launch);
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("opened", opened);
+        ret.put("sender", sender);
+        call.resolve(ret);
+    }
+
+    private Intent buildSmsUriIntent(String uriStr, String pkg) {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(uriStr));
+        if (!TextUtils.isEmpty(pkg)) {
+            intent.setPackage(pkg);
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return intent;
+    }
+
+    private boolean tryStartActivity(Context ctx, Intent intent) {
+        try {
+            ctx.startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void httpPostJson(PluginCall call) {
+        final String urlStr = call.getString("url", "");
+        final String bodyStr = call.getString("body", "{}");
+        final int timeoutMs = call.getInt("timeoutMs", 45000);
+        final JSObject headersObj = call.getObject("headers", new JSObject());
+
+        if (urlStr == null || urlStr.trim().isEmpty()) {
+            call.reject("请求地址不能为空");
+            return;
+        }
+
+        networkExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urlStr.trim());
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(Math.min(20000, timeoutMs));
+                conn.setReadTimeout(timeoutMs);
+                conn.setDoInput(true);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Accept", "application/json");
+
+                if (headersObj != null) {
+                    Iterator<String> keys = headersObj.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        String v = headersObj.optString(k, "");
+                        if (k != null && !v.isEmpty()) {
+                            conn.setRequestProperty(k, v);
+                        }
+                    }
+                }
+
+                byte[] bytes = bodyStr.getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bytes);
+                    os.flush();
+                }
+
+                int status = conn.getResponseCode();
+                InputStream is = (status >= 200 && status < 400)
+                        ? conn.getInputStream()
+                        : conn.getErrorStream();
+
+                StringBuilder sb = new StringBuilder();
+                if (is != null) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            sb.append(line);
+                        }
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("status", status);
+                ret.put("body", sb.toString());
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("网络请求异常：" + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setCaptureConfig(PluginCall call) {
+        boolean floatingEnabled = call.getBoolean("floatingEnabled", false);
+        boolean screenshotWatchEnabled = call.getBoolean("screenshotWatchEnabled", false);
+        boolean deleteScreenshotDefault = call.getBoolean("deleteScreenshotDefault", false);
+        String zhipuKey = call.getString("zhipuApiKey", null);
+        String expenseCatsJson = call.getString("expenseCategoriesJson", null);
+        String incomeCatsJson = call.getString("incomeCategoriesJson", null);
+        Context ctx = getContext();
+        AutoEventStore.saveCaptureConfig(
+                ctx,
+                floatingEnabled,
+                screenshotWatchEnabled,
+                deleteScreenshotDefault,
+                zhipuKey,
+                expenseCatsJson,
+                incomeCatsJson
+        );
+        FloatingCaptureService.syncServiceState(ctx);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void requestPostNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("postNotifications", call, "postNotificationsCallback");
+    }
+
+    @PermissionCallback
+    private void postNotificationsCallback(PluginCall call) {
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED;
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void scheduleReminder(PluginCall call) {
+        String id = call.getString("id", "");
+        String title = call.getString("title", "行程提醒");
+        String body = call.getString("body", "");
+        Long triggerAtObj = call.getLong("triggerAtMs", 0L);
+        long triggerAtMs = triggerAtObj != null ? triggerAtObj : 0L;
+        boolean isAlarm = call.getBoolean("isAlarm", false);
+
+        boolean ok = ScheduleAlarmReceiver.scheduleReminder(
+                getContext().getApplicationContext(),
+                id,
+                title,
+                body,
+                triggerAtMs,
+                isAlarm
+        );
+        JSObject ret = new JSObject();
+        ret.put("scheduled", ok);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cancelReminder(PluginCall call) {
+        String id = call.getString("id", "");
+        ScheduleAlarmReceiver.cancelReminder(getContext().getApplicationContext(), id);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void triggerFloatingCaptureNow(PluginCall call) {
+        FloatingCaptureService.triggerCaptureNow(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void scanLatestScreenshotNow(PluginCall call) {
+        FloatingCaptureService.scanLatestScreenshotManually(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void startLanServer(PluginCall call) {
+        final String mode = call.getString("mode", "sync");
+        final String deviceName = call.getString("deviceName", "Member");
+        final String groupId = call.getString("groupId", "");
+        final String groupSecret = call.getString("groupSecret", "");
+        final String invitePin = call.getString("invitePin", "");
+        final String invitePayloadJson = call.getString("invitePayloadJson", "{}");
+        final String syncPayloadJson = call.getString("syncPayloadJson", "{}");
+
+        networkExecutor.execute(() -> {
+            try {
+                JSONObject started = lanSyncServer.start(
+                        mode,
+                        deviceName,
+                        groupId,
+                        groupSecret,
+                        invitePin,
+                        invitePayloadJson,
+                        syncPayloadJson
+                );
+                call.resolve(JSObject.fromJSONObject(started));
+            } catch (Exception e) {
+                call.reject("启动局域网服务失败：" + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopLanServer(PluginCall call) {
+        if (lanSyncServer != null) {
+            lanSyncServer.stop();
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void discoverLanPeers(PluginCall call) {
+        int timeoutMs = call.getInt("timeoutMs", 3500);
+        lanSyncServer.discoverPeers(timeoutMs, peers -> {
+            JSArray arr = new JSArray();
+            for (int i = 0; i < peers.length(); i++) {
+                JSONObject o = peers.optJSONObject(i);
+                if (o != null) {
+                    try {
+                        arr.put(JSObject.fromJSONObject(o));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("peers", arr);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void consumeLanIncomingSync(PluginCall call) {
+        JSONArray pending = AutoEventStore.consumeLanSyncBatches(getContext());
+        JSArray out = new JSArray();
+        for (int i = 0; i < pending.length(); i++) {
+            JSONObject obj = pending.optJSONObject(i);
+            if (obj != null) {
+                try {
+                    out.put(JSObject.fromJSONObject(obj));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("batches", out);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void checkBiometricAvailable(PluginCall call) {
+        Context ctx = getContext();
+        BiometricManager bm = BiometricManager.from(ctx);
+        int authenticators = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? (BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                    | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                : (BiometricManager.Authenticators.BIOMETRIC_WEAK
+                    | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+
+        int status = bm.canAuthenticate(authenticators);
+        JSObject ret = new JSObject();
+        switch (status) {
+            case BiometricManager.BIOMETRIC_SUCCESS:
+                ret.put("available", true);
+                ret.put("statusText", "已检测到可用指纹/生物识别硬件");
+                break;
+            case BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED:
+                ret.put("available", false);
+                ret.put("statusText", "手机尚未录入指纹，请先在系统设置中录入指纹");
+                break;
+            case BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE:
+                ret.put("available", false);
+                ret.put("statusText", "当前设备不支持指纹/生物识别硬件");
+                break;
+            case BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE:
+                ret.put("available", false);
+                ret.put("statusText", "指纹传感器暂时不可用，请稍后再试");
+                break;
+            default:
+                ret.put("available", false);
+                ret.put("statusText", "生物识别不可用（状态码：" + status + "）");
+                break;
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void authenticateBiometric(PluginCall call) {
+        final String title = call.getString("title", "时光记本身份验证");
+        final String subtitle = call.getString("subtitle", "请验证本人指纹以继续");
+
+        if (!(getActivity() instanceof FragmentActivity)) {
+            JSObject ret = new JSObject();
+            ret.put("authenticated", false);
+            ret.put("error", "当前页面环境不支持生物识别弹窗");
+            call.resolve(ret);
+            return;
+        }
+
+        final FragmentActivity activity = (FragmentActivity) getActivity();
+        final AtomicBoolean resolved = new AtomicBoolean(false);
+
+        activity.runOnUiThread(() -> {
+            try {
+                Executor executor = ContextCompat.getMainExecutor(activity);
+                BiometricPrompt prompt = new BiometricPrompt(
+                        activity,
+                        executor,
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                                super.onAuthenticationSucceeded(result);
+                                if (resolved.compareAndSet(false, true)) {
+                                    JSObject ret = new JSObject();
+                                    ret.put("authenticated", true);
+                                    call.resolve(ret);
+                                }
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                                super.onAuthenticationError(errorCode, errString);
+                                if (resolved.compareAndSet(false, true)) {
+                                    JSObject ret = new JSObject();
+                                    ret.put("authenticated", false);
+                                    ret.put("error", errString != null ? errString.toString() : "验证已取消");
+                                    call.resolve(ret);
+                                }
+                            }
+
+                            @Override
+                            public void onAuthenticationFailed() {
+                                super.onAuthenticationFailed();
+                            }
+                        }
+                );
+
+                BiometricPrompt.PromptInfo.Builder builder = new BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(title)
+                        .setSubtitle(subtitle);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    builder.setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                    | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                    | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    );
+                } else {
+                    builder.setDeviceCredentialAllowed(true);
+                }
+
+                prompt.authenticate(builder.build());
+            } catch (Exception e) {
+                if (resolved.compareAndSet(false, true)) {
+                    JSObject ret = new JSObject();
+                    ret.put("authenticated", false);
+                    ret.put("error", "调起指纹失败：" + e.getMessage());
+                    call.resolve(ret);
+                }
+            }
+        });
+    }
+
+    private boolean hasSmsPermission(Context ctx) {
+        return ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean isNotificationListenerEnabled(Context ctx) {
+        String flat = Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
+        if (TextUtils.isEmpty(flat)) return false;
+        ComponentName cn = new ComponentName(ctx, LedgerNotificationService.class);
+        return flat.contains(cn.flattenToString()) || flat.contains(ctx.getPackageName());
+    }
+
+    private boolean isIgnoringBatteryOptimizations(Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+    }
+}

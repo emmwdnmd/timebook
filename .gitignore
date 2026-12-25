@@ -1,0 +1,51 @@
+# 依赖与构建产物
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# 历史打包 APK 与安装包（通过 GitHub Releases 分发）
+*.apk
+*.aab
+*.ipa
+
+# 临时 3D 建模源文件（正式导出资产保留在 public/pets3d/ 中）
+blender_pets/
+
+# Android Gradle / IDE 缓存与构建产物
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/app/*.iml
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+*.jks
+*.keystore
+
+# iOS Pods / Xcode 缓存与同步产物
+ios/App/Pods/
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+ios/App/build/
+ios/DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# 环境变量与密钥文件
+.env
+.env.*
+!.env.example
+
+# 系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*

@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">时光记本</string>
+    <string name="title_activity_main">时光记本</string>
+    <string name="package_name">com.neonledger.offline</string>
+    <string name="custom_url_scheme">neonledger</string>
+    <string name="accessibility_service_description">仅用于纯离线识别微信、支付宝的支付完成页面金额与商户名，数据仅保存在您的手机本地。</string>
+</resources>

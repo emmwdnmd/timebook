@@ -1,0 +1,798 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  FileUp,
+  MessageSquareText,
+  MoreHorizontal,
+  PartyPopper,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Users,
+  Wifi,
+  X,
+} from 'lucide-react';
+import {
+  Account,
+  AppSettings,
+  Category,
+  DailyReviewNote,
+  LedgerBook,
+  NativePermissionStatus,
+  SavedAiReview,
+  ScheduleItem,
+  Transaction,
+  TransactionSource,
+} from '../types/ledger';
+import { formatDateKey, getMonthKey } from '../services/reviewEngine';
+import { getHolidayInfo } from '../data/holidays';
+import { IconBadge } from './IconBadge';
+import { DatePickerModal } from './DatePickerModal';
+import { openSourceSmsNative } from '../services/nativeBridge';
+
+interface HomeViewProps {
+  transactions: Transaction[];
+  activeBook: LedgerBook;
+  categories: Category[];
+  accounts: Account[];
+  aiReviews: Record<string, SavedAiReview>;
+  dailyNotes?: Record<string, DailyReviewNote>;
+  schedules?: ScheduleItem[];
+  settings: AppSettings;
+  permStatus: NativePermissionStatus;
+  syncing: boolean;
+  onScanRecentSms: () => void;
+  onSyncPendingEvents: () => void;
+  onImportCsvFile: (file: File) => void;
+  onEditTransaction: (tx: Transaction) => void;
+  onOpenAutoSettings: () => void;
+  onOpenBookModal: () => void;
+}
+
+const SOURCE_LABELS: Record<TransactionSource, { text: string; color: string }> = {
+  notification: { text: '通知自动', color: '#06B6D4' },
+  sms: { text: '短信自动', color: '#3B82F6' },
+  accessibility: { text: '页面捕获', color: '#8B5CF6' },
+  overlay_verified: { text: '截屏/悬浮审核', color: '#0D9488' },
+  csv_import: { text: '账单导入', color: '#F59E0B' },
+  shortcut: { text: '快捷指令', color: '#10B981' },
+  lan_sync: { text: '局域网同步', color: '#6366F1' },
+  manual: { text: '手动', color: '#94A3B8' },
+};
+
+export const HomeView: React.FC<HomeViewProps> = ({
+  transactions,
+  activeBook,
+  categories,
+  accounts,
+  aiReviews,
+  dailyNotes,
+  schedules,
+  settings,
+  permStatus,
+  syncing,
+  onScanRecentSms,
+  onSyncPendingEvents,
+  onImportCsvFile,
+  onEditTransaction,
+  onOpenAutoSettings,
+  onOpenBookModal,
+}) => {
+  const todayKey = formatDateKey(Date.now());
+  const [monthOffset, setMonthOffset] = useState(0);
+  // 进入 APP 默认展示「只看当日」，随时可一键切「整月视图」或点日历选任意一天
+  const [selectedDayKey, setSelectedDayKey] = useState<string | null>(todayKey);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [filterType, setFilterType] = useState<'all' | 'expense' | 'income' | 'auto'>('all');
+  const [searchText, setSearchText] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
+
+  const currentMonthDate = useMemo(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
+  }, [monthOffset]);
+
+  const activeMonthKey = getMonthKey(currentMonthDate.getTime());
+  const selectedHoliday = selectedDayKey ? getHolidayInfo(selectedDayKey) : null;
+
+  const scopedTransactions = useMemo(() => {
+    if (selectedDayKey) {
+      return transactions.filter((tx) => formatDateKey(tx.timestamp) === selectedDayKey);
+    }
+    return transactions.filter((tx) => getMonthKey(tx.timestamp) === activeMonthKey);
+  }, [transactions, selectedDayKey, activeMonthKey]);
+
+  const summary = useMemo(() => {
+    let expense = 0;
+    let income = 0;
+    scopedTransactions.forEach((t) => {
+      if (t.type === 'expense') expense += t.amount;
+      else income += t.amount;
+    });
+    const budgetTarget = selectedDayKey ? settings.dailyBudget : settings.monthlyBudget;
+    const budgetPercent =
+      budgetTarget > 0 ? Math.min(100, Math.round((expense / budgetTarget) * 100)) : 0;
+    return {
+      expense,
+      income,
+      net: income - expense,
+      budgetTarget,
+      budgetPercent,
+      overBudget: budgetTarget > 0 && expense > budgetTarget,
+    };
+  }, [scopedTransactions, selectedDayKey, settings.dailyBudget, settings.monthlyBudget]);
+
+  const filteredList = useMemo(() => {
+    const kw = searchText.trim().toLowerCase();
+    return scopedTransactions.filter((t) => {
+      if (filterType === 'expense' && t.type !== 'expense') return false;
+      if (filterType === 'income' && t.type !== 'income') return false;
+      if (filterType === 'auto' && t.source === 'manual') return false;
+      if (kw) {
+        const catName = categories.find((c) => c.id === t.categoryId)?.name || '';
+        const accName = accounts.find((a) => a.id === t.accountId)?.name || '';
+        const hay = `${t.merchant} ${t.note} ${catName} ${accName}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [scopedTransactions, filterType, searchText, categories, accounts]);
+
+  const groupedByDate = useMemo(() => {
+    const map = new Map<string, Transaction[]>();
+    filteredList.forEach((tx) => {
+      const k = formatDateKey(tx.timestamp);
+      const arr = map.get(k) || [];
+      arr.push(tx);
+      map.set(k, arr);
+    });
+    return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [filteredList]);
+
+  const activeAutoCount = [
+    permStatus.notificationListenerEnabled,
+    permStatus.smsPermissionGranted,
+    permStatus.mediaImagesPermissionGranted && settings.screenshotWatchEnabled,
+  ].filter(Boolean).length;
+
+  return (
+    <div className="space-y-3">
+      {/* 1. 极简顶栏：账本切换 + 今日/整月一键切换 + 局域网同步 + 日历 */}
+      <div className="flex items-center justify-between pt-1 gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenBookModal}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl cursor-pointer transition-transform active:scale-95 min-w-0"
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-strong)',
+          }}
+        >
+          {activeBook.isShared ? (
+            <Users size={15} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+          ) : (
+            <Sparkles size={14} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+          )}
+          <span
+            className="text-sm font-bold tracking-tight truncate max-w-[125px]"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            {activeBook.name}
+          </span>
+          {activeBook.isShared && (
+            <span
+              className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold whitespace-nowrap shrink-0"
+              style={{
+                background: 'color-mix(in srgb, var(--neon-primary) 15%, transparent)',
+                color: 'var(--neon-primary)',
+              }}
+            >
+              {activeBook.members.length}人
+            </span>
+          )}
+          <ChevronDown size={14} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
+        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {activeBook.isShared && (
+            <button
+              type="button"
+              onClick={onOpenBookModal}
+              className="px-2 h-8 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              style={{
+                background: 'color-mix(in srgb, var(--neon-income) 14%, transparent)',
+                color: 'var(--neon-income)',
+                border: '1px solid color-mix(in srgb, var(--neon-income) 34%, transparent)',
+              }}
+              title="同 Wi-Fi 局域网双向同步账单"
+            >
+              <Wifi size={12} />
+              同步
+            </button>
+          )}
+
+          {/* 今日 / 整月紧凑合体切换胶囊 */}
+          <div
+            className="flex items-center p-0.5 rounded-xl text-[11px] font-semibold"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setSelectedDayKey(todayKey)}
+              className="px-2 py-1 rounded-lg cursor-pointer transition-colors"
+              style={{
+                background: selectedDayKey === todayKey ? 'var(--neon-primary)' : 'transparent',
+                color: selectedDayKey === todayKey ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              今日
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedDayKey(null)}
+              className="px-2 py-1 rounded-lg cursor-pointer transition-colors"
+              style={{
+                background: selectedDayKey === null ? 'var(--neon-primary)' : 'transparent',
+                color: selectedDayKey === null ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              整月
+            </button>
+          </div>
+
+          {/* 右上角总览节日日历入口按钮 */}
+          <button
+            type="button"
+            onClick={() => setCalendarOpen(true)}
+            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+            style={{
+              background:
+                selectedDayKey && selectedDayKey !== todayKey
+                  ? 'var(--neon-primary)'
+                  : 'var(--bg-card)',
+              color:
+                selectedDayKey && selectedDayKey !== todayKey
+                  ? 'var(--on-neon-primary)'
+                  : 'var(--neon-primary)',
+              border: '1px solid var(--border-strong)',
+            }}
+            title="打开总览日历查看指定某一天"
+          >
+            <CalendarDays size={16} />
+          </button>
+        </div>
+      </div>
+
+      {/* 仅当查看整月或选定历史单日时才展示的月份/日期微条（平时零占位！） */}
+      {(!selectedDayKey || selectedDayKey !== todayKey) && (
+        <div className="flex items-center justify-between px-1">
+          {!selectedDayKey ? (
+            <div
+              className="flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold tabular-nums"
+              style={{
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setMonthOffset((m) => m - 1)}
+                className="p-0.5 cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <span className="px-1" style={{ color: 'var(--text-primary)' }}>
+                {currentMonthDate.getFullYear()}年{String(currentMonthDate.getMonth() + 1).padStart(2, '0')}月
+              </span>
+              <button
+                type="button"
+                onClick={() => setMonthOffset((m) => Math.min(0, m + 1))}
+                disabled={monthOffset >= 0}
+                className="p-0.5 cursor-pointer disabled:opacity-30"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold"
+              style={{
+                background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                color: 'var(--neon-primary)',
+                border: '1px solid var(--neon-primary)',
+              }}
+            >
+              查看指定日：{selectedDayKey}
+              <button
+                type="button"
+                onClick={() => setSelectedDayKey(todayKey)}
+                className="cursor-pointer ml-0.5"
+                title="回到今天"
+              >
+                <X size={12} />
+              </button>
+            </span>
+          )}
+          <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+            共 {scopedTransactions.length} 笔
+          </span>
+        </div>
+      )}
+
+      {/* 2. 紧凑霓虹资产主卡 */}
+      <div className="neon-card-accent p-4 relative overflow-hidden">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+              <span>{selectedDayKey ? `${selectedDayKey} 支出` : '本月总支出'}</span>
+              {selectedHoliday && (
+                <span
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold"
+                  style={{
+                    background: 'color-mix(in srgb, var(--neon-warn) 18%, transparent)',
+                    color: 'var(--neon-warn)',
+                  }}
+                >
+                  <PartyPopper size={10} />
+                  {selectedHoliday.shortName}
+                </span>
+              )}
+            </div>
+            <div
+              className="text-3xl font-bold tabular-nums mt-1 tracking-tight neon-text-glow"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {settings.currencySymbol}
+              {summary.expense.toFixed(2)}
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              {selectedDayKey ? '当日盈亏' : '本月结余'}
+            </div>
+            <div
+              className="text-base font-bold tabular-nums mt-1"
+              style={{
+                color: summary.net >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
+              }}
+            >
+              {summary.net >= 0 ? '+' : ''}
+              {settings.currencySymbol}
+              {summary.net.toFixed(2)}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 mt-4 pt-3.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div>
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {selectedDayKey ? '当日收入' : '本月收入'}
+            </div>
+            <div
+              className="text-base font-semibold tabular-nums mt-0.5"
+              style={{ color: 'var(--neon-income)' }}
+            >
+              +{settings.currencySymbol}
+              {summary.income.toFixed(2)}
+            </div>
+          </div>
+          <div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span style={{ color: 'var(--text-muted)' }}>
+                {selectedDayKey ? '日预算' : '月预算'} {settings.currencySymbol}
+                {summary.budgetTarget}
+              </span>
+              <span
+                className="tabular-nums font-medium"
+                style={{
+                  color: summary.overBudget ? 'var(--neon-expense)' : 'var(--neon-primary)',
+                }}
+              >
+                {summary.budgetPercent}%
+              </span>
+            </div>
+            <div
+              className="h-2 rounded-full mt-2 overflow-hidden"
+              style={{ background: 'var(--bg-input)' }}
+            >
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${summary.budgetPercent}%`,
+                  background: summary.overBudget
+                    ? 'var(--neon-expense)'
+                    : 'linear-gradient(90deg, var(--neon-primary), var(--neon-secondary))',
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. 单行合并工具条：筛选 + 搜索/同步/更多工具按需展开（告别首页堆满卡片！） */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+            {(
+              [
+                { id: 'all', label: `全部 ${scopedTransactions.length}` },
+                { id: 'expense', label: '支出' },
+                { id: 'income', label: '收入' },
+                { id: 'auto', label: '自动' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterType(tab.id)}
+                className={`px-2.5 py-1 text-[11px] whitespace-nowrap cursor-pointer ${
+                  filterType === tab.id ? 'neon-pill neon-pill-active font-semibold' : 'neon-pill'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                if (searchOpen) setSearchText('');
+              }}
+              className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
+              style={{
+                background:
+                  searchOpen || searchText
+                    ? 'color-mix(in srgb, var(--neon-primary) 15%, var(--bg-card))'
+                    : 'var(--bg-card)',
+                color: searchOpen || searchText ? 'var(--neon-primary)' : 'var(--text-secondary)',
+                border: '1px solid var(--border-subtle)',
+              }}
+              title="搜索账单"
+            >
+              <Search size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={permStatus.isNativeAndroid ? onScanRecentSms : onSyncPendingEvents}
+              disabled={syncing}
+              className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
+              style={{
+                background: 'color-mix(in srgb, var(--neon-primary) 13%, var(--bg-card))',
+                color: 'var(--neon-primary)',
+                border: '1px solid var(--border-strong)',
+              }}
+              title="立即同步短信/待入账交易"
+            >
+              <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolsOpen((v) => !v)}
+              className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
+              style={{
+                background: toolsOpen
+                  ? 'color-mix(in srgb, var(--neon-primary) 15%, var(--bg-card))'
+                  : 'var(--bg-card)',
+                color: toolsOpen ? 'var(--neon-primary)' : 'var(--text-secondary)',
+                border: '1px solid var(--border-subtle)',
+              }}
+              title="展开抓账通道与账单导入工具"
+            >
+              <MoreHorizontal size={15} />
+            </button>
+          </div>
+        </div>
+
+        {/* 按需展开的搜索框 */}
+        {(searchOpen || searchText) && (
+          <div
+            className="flex items-center gap-2 px-3 py-2 rounded-xl"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-strong)',
+            }}
+          >
+            <Search size={14} style={{ color: 'var(--text-muted)' }} />
+            <input
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="搜索商户、分类、备注或账户..."
+              className="flex-1 bg-transparent text-xs outline-none"
+              style={{ color: 'var(--text-primary)' }}
+              autoFocus
+            />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => setSearchText('')}
+                className="p-0.5 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 按需展开的工具抽屉（收起自动抓账状态与 CSV 导入） */}
+        {toolsOpen && (
+          <div className="neon-card p-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setToolsOpen(false);
+                onOpenAutoSettings();
+              }}
+              className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer"
+            >
+              <div
+                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                  color: 'var(--neon-primary)',
+                }}
+              >
+                {permStatus.isNativeAndroid ? <ShieldCheck size={16} /> : <Sparkles size={16} />}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {permStatus.isNativeAndroid
+                    ? `自动抓账 · 已开 ${activeAutoCount}/3 通道`
+                    : '自动捕获规则设置'}
+                </div>
+                <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                  去「设置」管理通知 / 短信 / 截屏识账
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => csvInputRef.current?.click()}
+              className="px-2.5 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              style={{
+                background: 'var(--bg-input)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <FileUp size={13} />
+              导入账单CSV
+            </button>
+          </div>
+        )}
+
+        <input
+          ref={csvInputRef}
+          type="file"
+          accept=".csv,text/csv"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) onImportCsvFile(f);
+            e.target.value = '';
+          }}
+        />
+      </div>
+
+      {/* 按天分组的收支流水 */}
+      {groupedByDate.length === 0 ? (
+        <div className="neon-card p-8 text-center">
+          <div className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
+            {selectedDayKey ? `${selectedDayKey} 暂无交易记录` : '本月暂无符合条件的交易记录'}
+          </div>
+          <div className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+            点击右下角「+」手动添加，或点击「同步 / 账单」自动归集
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {groupedByDate.map(([dateKey, items]) => {
+            const dayExp = items
+              .filter((i) => i.type === 'expense')
+              .reduce((s, i) => s + i.amount, 0);
+            const dayInc = items
+              .filter((i) => i.type === 'income')
+              .reduce((s, i) => s + i.amount, 0);
+            const isToday = dateKey === todayKey;
+            const dayHoliday = getHolidayInfo(dateKey);
+
+            return (
+              <div key={dateKey} className="neon-card overflow-hidden">
+                <div
+                  className="px-4 py-2.5 flex items-center justify-between text-[11px]"
+                  style={{
+                    background: 'color-mix(in srgb, var(--bg-input) 65%, transparent)',
+                    borderBottom: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <span className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    <span>
+                      {dateKey} {isToday ? '· 今天' : ''}
+                    </span>
+                    {dayHoliday && (
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[9.5px]"
+                        style={{
+                          background: 'color-mix(in srgb, var(--neon-warn) 16%, transparent)',
+                          color: 'var(--neon-warn)',
+                        }}
+                      >
+                        {dayHoliday.shortName}
+                      </span>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-3 tabular-nums">
+                    {dayInc > 0 && (
+                      <span style={{ color: 'var(--neon-income)' }}>
+                        +{settings.currencySymbol}
+                        {dayInc.toFixed(2)}
+                      </span>
+                    )}
+                    {dayExp > 0 && (
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        -{settings.currencySymbol}
+                        {dayExp.toFixed(2)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  {items.map((tx, idx) => {
+                    const cat = categories.find((c) => c.id === tx.categoryId);
+                    const acc = accounts.find((a) => a.id === tx.accountId);
+                    const src = SOURCE_LABELS[tx.source] || SOURCE_LABELS.manual;
+                    const timeStr = new Date(tx.timestamp).toTimeString().slice(0, 5);
+                    const canJumpSms = tx.source === 'sms' || Boolean(tx.smsSender);
+
+                    return (
+                      <div
+                        key={tx.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onEditTransaction(tx)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') onEditTransaction(tx);
+                        }}
+                        className="w-full px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer"
+                        style={{
+                          borderTop: idx > 0 ? '1px solid var(--border-subtle)' : 'none',
+                        }}
+                      >
+                        <IconBadge
+                          icon={cat?.icon || 'Tag'}
+                          color={cat?.color || '#4F46E5'}
+                          size={18}
+                          boxSize={40}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="text-sm font-medium truncate"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {tx.merchant || cat?.name || '未命名'}
+                            </span>
+                            {activeBook.isShared && tx.authorName && (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[9px] font-semibold shrink-0 whitespace-nowrap"
+                                style={{
+                                  background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                                  color: 'var(--neon-primary)',
+                                }}
+                              >
+                                {tx.authorName}
+                              </span>
+                            )}
+                            {tx.source !== 'manual' && (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[9px] font-medium shrink-0 whitespace-nowrap"
+                                style={{
+                                  background: `${src.color}1F`,
+                                  color: src.color,
+                                }}
+                              >
+                                {src.text}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className="text-[11px] truncate mt-0.5 flex items-center gap-1.5"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            <span>{cat?.name || '未分类'}</span>
+                            <span>·</span>
+                            <span>{acc?.name || '默认账户'}</span>
+                            <span>·</span>
+                            <span className="tabular-nums">{timeStr}</span>
+                            {tx.note && (
+                              <>
+                                <span>·</span>
+                                <span className="truncate">{tx.note}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {canJumpSms && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void openSourceSmsNative({
+                                  sender: tx.smsSender,
+                                  threadId: tx.smsThreadId,
+                                  rawText: tx.rawText,
+                                  timestamp: tx.timestamp,
+                                });
+                              }}
+                              className="px-2 py-1 rounded-xl text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-transform active:scale-95 whitespace-nowrap"
+                              style={{
+                                background: 'color-mix(in srgb, #0EA5E9 14%, transparent)',
+                                color: '#0284C7',
+                                border: '1px solid color-mix(in srgb, #0EA5E9 32%, transparent)',
+                              }}
+                              title={tx.smsSender ? `跳转到 ${tx.smsSender} 的原短信` : '跳转到系统原短信'}
+                            >
+                              <MessageSquareText size={11} />
+                              <span>原短信</span>
+                            </button>
+                          )}
+
+                          <div
+                            className="text-sm font-bold tabular-nums"
+                            style={{
+                              color:
+                                tx.type === 'income'
+                                  ? 'var(--neon-income)'
+                                  : 'var(--text-primary)',
+                            }}
+                          >
+                            {tx.type === 'income' ? '+' : '-'}
+                            {settings.currencySymbol}
+                            {tx.amount.toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 右上角总览节日日历弹窗：点击任意日期精准查看当天流水 */}
+      <DatePickerModal
+        open={calendarOpen}
+        title="总览日历 · 选择某一天查看当日流水"
+        selectedDate={selectedDayKey || todayKey}
+        transactions={transactions}
+        aiReviews={aiReviews}
+        dailyNotes={dailyNotes}
+        schedules={schedules}
+        currencySymbol={settings.currencySymbol}
+        dailyBudget={settings.dailyBudget}
+        onSelect={(dateKey) => setSelectedDayKey(dateKey)}
+        onClose={() => setCalendarOpen(false)}
+      />
+    </div>
+  );
+};
