@@ -53,17 +53,18 @@ interface HomeViewProps {
   onEditTransaction: (tx: Transaction) => void;
   onOpenAutoSettings: () => void;
   onOpenBookModal: () => void;
+  onOpenGuide?: () => void;
 }
 
 const SOURCE_LABELS: Record<TransactionSource, { text: string; color: string }> = {
-  notification: { text: '通知自动', color: '#06B6D4' },
-  sms: { text: '短信自动', color: '#3B82F6' },
-  accessibility: { text: '页面捕获', color: '#8B5CF6' },
-  overlay_verified: { text: '截屏/悬浮审核', color: '#0D9488' },
+  notification: { text: '通知记账', color: '#06B6D4' },
+  sms: { text: '短信记账', color: '#3B82F6' },
+  accessibility: { text: '自动记账', color: '#8B5CF6' },
+  overlay_verified: { text: '截屏记账', color: '#0D9488' },
   csv_import: { text: '账单导入', color: '#F59E0B' },
   shortcut: { text: '快捷指令', color: '#10B981' },
-  lan_sync: { text: '局域网同步', color: '#6366F1' },
-  manual: { text: '手动', color: '#94A3B8' },
+  lan_sync: { text: '家庭同步', color: '#6366F1' },
+  manual: { text: '手记', color: '#94A3B8' },
 };
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -85,6 +86,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onEditTransaction,
   onOpenAutoSettings,
   onOpenBookModal,
+  onOpenGuide,
 }) => {
   const todayKey = todayDateKey || formatDateKey(Date.now());
   const prevTodayKeyRef = useRef(todayKey);
@@ -138,6 +140,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if (t.type === 'expense') expense += t.amount;
       else income += t.amount;
     });
+    // 计算当前账本从始至今加加减减后的「目前总剩余（总收入 - 总支出 + 各账户初始余额）」
+    let allTimeIncome = 0;
+    let allTimeExpense = 0;
+    transactions.forEach((t) => {
+      if (t.type === 'expense') allTimeExpense += t.amount;
+      else allTimeIncome += t.amount;
+    });
+    const initBal = accounts.reduce((s, a) => s + (a.initialBalance || 0), 0);
+    const totalRemaining = initBal + allTimeIncome - allTimeExpense;
+
     const budgetTarget = selectedDayKey ? settings.dailyBudget : settings.monthlyBudget;
     const budgetPercent =
       budgetTarget > 0 ? Math.min(100, Math.round((expense / budgetTarget) * 100)) : 0;
@@ -145,11 +157,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
       expense,
       income,
       net: income - expense,
+      totalRemaining,
       budgetTarget,
       budgetPercent,
       overBudget: budgetTarget > 0 && expense > budgetTarget,
     };
-  }, [scopedTransactions, selectedDayKey, settings.dailyBudget, settings.monthlyBudget]);
+  }, [scopedTransactions, transactions, accounts, selectedDayKey, settings.dailyBudget, settings.monthlyBudget]);
 
   const filteredList = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
@@ -387,19 +400,36 @@ export const HomeView: React.FC<HomeViewProps> = ({
               {summary.expense.toFixed(2)}
             </div>
           </div>
-          <div className="text-right">
-            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {selectedDayKey ? '当日盈亏' : '本月结余'}
+          <div className="text-right space-y-1.5">
+            <div>
+              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                {selectedDayKey ? '当日盈亏' : '本月结余'}
+              </div>
+              <div
+                className="text-base font-bold tabular-nums leading-tight mt-0.5"
+                style={{
+                  color: summary.net >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
+                }}
+              >
+                {summary.net >= 0 ? '+' : ''}
+                {settings.currencySymbol}
+                {summary.net.toFixed(2)}
+              </div>
             </div>
             <div
-              className="text-base font-bold tabular-nums mt-1"
+              className="px-2 py-0.5 rounded-lg inline-flex items-center gap-1 text-[10.5px] tabular-nums font-semibold"
               style={{
-                color: summary.net >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
+                background: 'var(--bg-input)',
+                color: summary.totalRemaining >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
               }}
+              title="全部历史收入减去全部历史支出后的当前总剩余"
             >
-              {summary.net >= 0 ? '+' : ''}
-              {settings.currencySymbol}
-              {summary.net.toFixed(2)}
+              <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>总剩余</span>
+              <span>
+                {summary.totalRemaining >= 0 ? '+' : ''}
+                {settings.currencySymbol}
+                {summary.totalRemaining.toFixed(2)}
+              </span>
             </div>
           </div>
         </div>
@@ -558,51 +588,71 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
 
-        {/* 按需展开的工具抽屉（收起自动抓账状态与 CSV 导入） */}
+        {/* 按需展开的工具抽屉（收起自动记账状态、账单导入与新手指南） */}
         {toolsOpen && (
-          <div className="motion-expand neon-card p-3 flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setToolsOpen(false);
-                onOpenAutoSettings();
-              }}
-              className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer"
-            >
-              <div
-                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+          <div className="motion-expand neon-card p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsOpen(false);
+                  onOpenAutoSettings();
+                }}
+                className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer"
+              >
+                <div
+                  className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                  style={{
+                    background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                    color: 'var(--neon-primary)',
+                  }}
+                >
+                  {permStatus.isNativeAndroid ? <ShieldCheck size={16} /> : <Sparkles size={16} />}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                    {permStatus.isNativeAndroid
+                      ? `自动记账 · 已开 ${activeAutoCount}/3 项`
+                      : '自动记账设置'}
+                  </div>
+                  <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                    管理截屏、短信与通知自动记账
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => csvInputRef.current?.click()}
+                className="px-2.5 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 style={{
-                  background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                  background: 'var(--bg-input)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                <FileUp size={13} />
+                导入账单
+              </button>
+            </div>
+
+            {onOpenGuide && (
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsOpen(false);
+                  onOpenGuide();
+                }}
+                className="w-full py-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                style={{
+                  background: 'var(--bg-input)',
                   color: 'var(--neon-primary)',
                 }}
               >
-                {permStatus.isNativeAndroid ? <ShieldCheck size={16} /> : <Sparkles size={16} />}
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                  {permStatus.isNativeAndroid
-                    ? `自动抓账 · 已开 ${activeAutoCount}/3 通道`
-                    : '自动捕获规则设置'}
-                </div>
-                <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  去「设置」管理通知 / 短信 / 截屏识账
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => csvInputRef.current?.click()}
-              className="px-2.5 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-              style={{
-                background: 'var(--bg-input)',
-                color: 'var(--text-primary)',
-                border: '1px solid var(--border-subtle)',
-              }}
-            >
-              <FileUp size={13} />
-              导入账单CSV
-            </button>
+                <Sparkles size={12} />
+                <span>查看新手功能指南</span>
+              </button>
+            )}
           </div>
         )}
 

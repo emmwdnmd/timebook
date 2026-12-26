@@ -218,14 +218,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
     <div className="space-y-3.5 motion-panel">
       {/* 顶栏：专注财务曲线洞察（AI复盘已迁回日历页） */}
       <div className="flex items-center justify-between pt-1 gap-2">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            消费曲线
-          </h1>
-          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            收支波动 · 累计结余 · 大额与常去商户排行
-          </p>
-        </div>
+        <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+          消费曲线
+        </h1>
 
         {insights.savingsRate !== null && (
           <div
@@ -239,7 +234,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
             }}
           >
             <div className="text-[9.5px] leading-none" style={{ color: 'var(--text-muted)' }}>
-              周期储蓄率
+              攒钱比例
             </div>
             <div
               className="text-sm font-extrabold tabular-nums mt-0.5 leading-none"

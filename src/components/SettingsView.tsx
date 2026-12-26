@@ -4,6 +4,7 @@ import {
   BatteryCharging,
   BellRing,
   BookOpen,
+  Bot,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -11,15 +12,21 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileUp,
   Fingerprint,
   FolderArchive,
+  Gift,
+  HelpCircle,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
   MessageSquareText,
   Palette,
   Play,
+  PlugZap,
   Plus,
   RefreshCw,
   Sliders,
@@ -31,6 +38,8 @@ import {
 } from 'lucide-react';
 import {
   Account,
+  AiConfig,
+  AiProviderId,
   AppSettings,
   Category,
   MerchantMapping,
@@ -40,6 +49,13 @@ import {
 } from '../types/ledger';
 import { THEME_PRESETS } from '../themes/presets';
 import { parseRawEventOffline } from '../services/parserEngine';
+import {
+  AI_PROVIDER_PRESETS,
+  isZhipuApiKey,
+  sanitizeApiKey,
+  testAiConnection,
+  ZHIPU_BASE_URL,
+} from '../services/aiService';
 import { SafeDeleteModal } from './SafeDeleteModal';
 import {
   authenticateWithBiometric,
@@ -56,9 +72,14 @@ import {
   scanLatestScreenshotNow,
 } from '../services/nativeBridge';
 
+export type SettingsSectionKey = 'theme' | 'ai' | 'auto' | 'rules' | 'budget' | 'data' | 'about';
+
 interface SettingsViewProps {
   isActive?: boolean;
+  initialOpenSection?: SettingsSectionKey | null;
+  initialOpenNonce?: number;
   settings: AppSettings;
+  aiConfig: AiConfig;
   rules: ParseRule[];
   categories: Category[];
   accounts: Account[];
@@ -66,6 +87,7 @@ interface SettingsViewProps {
   permStatus: NativePermissionStatus;
   syncing: boolean;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onUpdateAiConfig: (patch: Partial<AiConfig>) => void;
   onRefreshPermissions: () => void;
   onScanRecentSms: (days: number) => void;
   onToggleRule: (ruleId: string) => void;
@@ -81,60 +103,16 @@ interface SettingsViewProps {
   onNotify: (msg: string) => void;
 }
 
-type SectionKey = 'theme' | 'auto' | 'rules' | 'budget' | 'data';
-
 const QUICK_AMOUNT_WORDS = ['消费', '付款', '扣款', '充值', '支出', '收款', '入账', '到账', '工资', '退款'];
 
 function escapeRegexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const APP_VERSION = '1.0.0';
-const APP_BUILD_CODE = 52;
+const APP_VERSION = '1.1.0';
 const AUTHOR_FEEDBACK_EMAIL = '2019657820@qq.com';
-// 仅用于静默检测新版本发布，界面上绝不裸露展示仓库地址
+// 仅用于后台检测是否有新版本，界面绝不展示仓库地址
 const UPDATE_CHECK_ENDPOINT = 'https://api.github.com/repos/emmwdnmd/timebook/releases/latest';
-
-function getBrandKeepAliveTip(manufacturer?: string, brand?: string): {
-  brandLabel: string;
-  steps: string;
-} {
-  const m = `${manufacturer || ''} ${brand || ''}`.toLowerCase();
-  if (m.includes('xiaomi') || m.includes('redmi') || m.includes('poco')) {
-    return {
-      brandLabel: '小米 / Redmi（HyperOS / MIUI）',
-      steps: '点右侧「应用保活」→ 开启「自启动」与「其他权限 → 后台弹出界面」，省电策略选「无限制」。',
-    };
-  }
-  if (m.includes('huawei') || m.includes('honor')) {
-    return {
-      brandLabel: '华为 / 荣耀（HarmonyOS / MagicOS）',
-      steps: '系统设置 → 应用启动管理 → 关闭「时光记本」自动管理，勾选「允许自启动 + 允许后台活动」。',
-    };
-  }
-  if (m.includes('oppo') || m.includes('oneplus') || m.includes('realme')) {
-    return {
-      brandLabel: 'OPPO / 一加 / 真我（ColorOS）',
-      steps: '点右侧「应用保活」→ 耗电管理开启「允许后台运行 + 允许自启动」，并在多任务界面下拉锁定。',
-    };
-  }
-  if (m.includes('vivo') || m.includes('iqoo')) {
-    return {
-      brandLabel: 'vivo / iQOO（OriginOS）',
-      steps: '点右侧「应用保活」→ 电池选「允许后台高耗电」，权限中开启「自启动」与「悬浮窗」。',
-    };
-  }
-  if (m.includes('samsung')) {
-    return {
-      brandLabel: '三星（One UI）',
-      steps: '电池 → 后台使用限制 → 将「时光记本」加入「不受限制 / 永不休眠应用」。',
-    };
-  }
-  return {
-    brandLabel: '全安卓通用保活建议',
-    steps: '授予电池优化白名单 + 自启动权限；若个别系统后台受限，也可随时用「下拉快捷磁贴」或相册「分享 → 时光记本」秒识账单。',
-  };
-}
 
 function compareSemver(a: string, b: string): number {
   const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
@@ -147,9 +125,63 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+function getBrandKeepAliveTip(manufacturer?: string, brand?: string): {
+  brandLabel: string;
+  steps: string;
+} {
+  const m = `${manufacturer || ''} ${brand || ''}`.toLowerCase();
+  if (m.includes('xiaomi') || m.includes('redmi') || m.includes('poco')) {
+    return {
+      brandLabel: '小米 / 红米手机',
+      steps: '点「去开后台」→ 打开「自启动」和「后台弹出界面」，省电选「无限制」。',
+    };
+  }
+  if (m.includes('huawei') || m.includes('honor')) {
+    return {
+      brandLabel: '华为 / 荣耀手机',
+      steps: '手机设置 → 应用启动管理 → 关掉自动管理，勾选「允许自启动」和「允许后台活动」。',
+    };
+  }
+  if (m.includes('oppo') || m.includes('oneplus') || m.includes('realme')) {
+    return {
+      brandLabel: 'OPPO / 一加 / 真我手机',
+      steps: '点「去开后台」→ 耗电管理里打开「允许后台运行」和「允许自启动」。',
+    };
+  }
+  if (m.includes('vivo') || m.includes('iqoo')) {
+    return {
+      brandLabel: 'vivo / iQOO 手机',
+      steps: '点「去开后台」→ 电池选「允许后台高耗电」，权限打开「自启动」和「悬浮窗」。',
+    };
+  }
+  if (m.includes('samsung')) {
+    return {
+      brandLabel: '三星手机',
+      steps: '手机电池设置 → 将「时光记本」设为「不受限制」，防止后台被关掉。',
+    };
+  }
+  return {
+    brandLabel: '防止被手机后台关掉',
+    steps: '把时光记本加入电池白名单；如果个别手机还是不弹，随时可以从相册点「分享 → 时光记本」直接记账。',
+  };
+}
+
+const EMPTY_SECTIONS: Record<SettingsSectionKey, boolean> = {
+  theme: false,
+  ai: false,
+  auto: false,
+  rules: false,
+  budget: false,
+  data: false,
+  about: false,
+};
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   isActive = true,
+  initialOpenSection,
+  initialOpenNonce = 0,
   settings,
+  aiConfig,
   rules,
   categories,
   accounts,
@@ -157,6 +189,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   permStatus,
   syncing,
   onUpdateSettings,
+  onUpdateAiConfig,
   onRefreshPermissions,
   onScanRecentSms,
   onToggleRule,
@@ -171,16 +204,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenOnboarding,
   onNotify,
 }) => {
-  // 手风琴折叠状态：默认全部收起，离开设置栏再返回时自动复位收起！
-  const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
-    theme: false,
-    auto: false,
-    rules: false,
-    budget: false,
-    data: false,
-  });
+  // 全部条目默认收起，手风琴互斥展开，切走再回来自动收起
+  const [openSections, setOpenSections] = useState<Record<SettingsSectionKey, boolean>>(EMPTY_SECTIONS);
 
-  // 版本检查更新状态 + 3 秒冷静期防呆弹窗状态
+  // 从 AI 复盘或萌宠聊天跳转过来时，自动展开对应设置项（如 AI 模型配置）
+  useEffect(() => {
+    if (initialOpenSection && initialOpenNonce > 0) {
+      setOpenSections({
+        ...EMPTY_SECTIONS,
+        [initialOpenSection]: true,
+      });
+    }
+  }, [initialOpenSection, initialOpenNonce]);
+
+  // AI 模型与免费钥匙配置状态（从 AI 复盘统一迁入设置页）
+  const [showKey, setShowKey] = useState(false);
+  const [showAiGuide, setShowAiGuide] = useState(!aiConfig.apiKey);
+  const [showAiAdvanced, setShowAiAdvanced] = useState(aiConfig.provider === 'custom');
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiErrorMsg, setAiErrorMsg] = useState<string | null>(null);
+
+  // 版本检查更新 + 3 秒防呆删除弹窗状态
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [confirmClearTxModal, setConfirmClearTxModal] = useState(false);
   const [pendingDeleteRule, setPendingDeleteRule] = useState<ParseRule | null>(null);
@@ -191,22 +235,167 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     summary?: string;
   }>({ status: 'idle' });
 
+  // 指纹安全锁状态
+  const [bioStatusText, setBioStatusText] = useState<string>('');
+  const [bioChecking, setBioChecking] = useState(false);
+
+  // 后台监听自检（按需展开）
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagInfo, setDiagInfo] = useState<CaptureDiagnosticsInfo | null>(null);
+
+  // 规则测试与大白话新增
+  const [simSender] = useState('95555');
+  const [simText, setSimText] = useState(
+    '【招商银行】您尾号8821储蓄卡12月24日18:15在瑞幸咖啡消费人民币19.90元，余额2560.10元。'
+  );
+  const [showAddRule, setShowAddRule] = useState(false);
+  const [expertRegexMode, setExpertRegexMode] = useState(false);
+  const [ruleName, setRuleName] = useState('');
+  const [plainSenders, setPlainSenders] = useState('');
+  const [plainKeywords, setPlainKeywords] = useState('消费 付款 扣款');
+  const [ruleType, setRuleType] = useState<'expense' | 'income'>('expense');
+  const [ruleCategoryId, setRuleCategoryId] = useState('');
+  const [rawRegexSender, setRawRegexSender] = useState('.*');
+  const [rawRegexPattern, setRawRegexPattern] = useState('消费[^\\d]{0,10}(\\d+(?:\\.\\d{1,2})?)元');
+
+  const [scanDays, setScanDays] = useState(settings.defaultScanSmsDays || 14);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (!isActive) {
-      setOpenSections({
-        theme: false,
-        auto: false,
-        rules: false,
-        budget: false,
-        data: false,
-      });
+      setOpenSections(EMPTY_SECTIONS);
       setDiagOpen(false);
       setShowAddRule(false);
       setConfirmClearTxModal(false);
       setPendingDeleteRule(null);
+      setAiErrorMsg(null);
     }
   }, [isActive]);
 
+  const toggleSection = (key: SettingsSectionKey) => {
+    setOpenSections((prev) => ({
+      ...EMPTY_SECTIONS,
+      [key]: !prev[key],
+    }));
+  };
+
+  const activeTheme =
+    THEME_PRESETS.find((t) => t.id === settings.themeId) || THEME_PRESETS[0];
+  const activeAiPreset =
+    AI_PROVIDER_PRESETS.find((p) => p.id === aiConfig.provider) || AI_PROVIDER_PRESETS[0];
+  const freeAiPresets = AI_PROVIDER_PRESETS.filter((p) => p.isFreeFriendly);
+  const proAiPresets = AI_PROVIDER_PRESETS.filter((p) => !p.isFreeFriendly);
+
+  const activeAutoCount = [
+    permStatus.notificationListenerEnabled,
+    permStatus.smsPermissionGranted,
+    permStatus.mediaImagesPermissionGranted && settings.screenshotWatchEnabled,
+  ].filter(Boolean).length;
+  const enabledRulesCount = rules.filter((r) => r.enabled).length;
+
+  const brandGuide = getBrandKeepAliveTip(
+    permStatus.deviceManufacturer,
+    permStatus.deviceBrand
+  );
+
+  const previewCandidate = parseRawEventOffline(
+    {
+      id: 'sim',
+      source: 'sms',
+      packageOrSender: simSender,
+      content: simText,
+      timestamp: Date.now(),
+    },
+    rules,
+    merchantMappings,
+    categories,
+    accounts
+  );
+
+  const loadCaptureDiagnostics = async () => {
+    const info = await getCaptureDiagnosticsNative();
+    setDiagInfo(info);
+  };
+
+  // === AI 配置交互 ===
+  const handleSelectAiProvider = (providerId: AiProviderId) => {
+    const preset = AI_PROVIDER_PRESETS.find((p) => p.id === providerId);
+    if (!preset) return;
+    onUpdateAiConfig({
+      provider: preset.id,
+      baseUrl: preset.baseUrl,
+      model: preset.defaultModel,
+    });
+    if (providerId === 'custom') setShowAiAdvanced(true);
+    setShowAiGuide(true);
+    setAiErrorMsg(null);
+  };
+
+  const handleCopyRegisterUrl = async (url: string) => {
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify('已复制官网地址，去浏览器粘贴打开就行');
+    } catch {
+      onNotify(`请去浏览器打开：${url}`);
+    }
+  };
+
+  const handleApiKeyInput = (rawValue: string) => {
+    const cleaned = sanitizeApiKey(rawValue);
+    setAiErrorMsg(null);
+    if (isZhipuApiKey(cleaned)) {
+      const needSwitch =
+        aiConfig.provider !== 'zhipu' ||
+        !aiConfig.baseUrl.includes('bigmodel.cn') ||
+        !/^glm-/i.test(aiConfig.model || '');
+      onUpdateAiConfig({
+        apiKey: cleaned,
+        provider: 'zhipu',
+        baseUrl: ZHIPU_BASE_URL,
+        model: /^glm-/i.test(aiConfig.model || '') ? aiConfig.model : 'glm-4-flash',
+      });
+      if (needSwitch) {
+        onNotify('已自动认出智谱免费钥匙并配好模型');
+      }
+      return;
+    }
+    onUpdateAiConfig({ apiKey: cleaned });
+  };
+
+  const handlePasteApiKey = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !text.trim()) {
+        onNotify('剪贴板是空的，请先去复制 AI 钥匙');
+        return;
+      }
+      handleApiKeyInput(text);
+      onNotify('已粘贴，点右侧「测试」试一下能不能连上');
+    } catch {
+      onNotify('请长按输入框直接粘贴');
+    }
+  };
+
+  const handleTestAiKey = async () => {
+    setAiErrorMsg(null);
+    if (!aiConfig.apiKey.trim()) {
+      setAiErrorMsg('请先粘贴你的 AI 钥匙再测试');
+      return;
+    }
+    setTestingAi(true);
+    try {
+      await testAiConnection(aiConfig);
+      onNotify(`连接成功！现在可以去用 AI 复盘和萌宠聊天啦`);
+    } catch (err) {
+      setAiErrorMsg(err instanceof Error ? err.message : '没连上，请检查钥匙是不是复制完整了');
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
+  // === 版本检查与邮箱复制 ===
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
@@ -224,14 +413,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             status: 'available',
             latestTag: tag,
             releaseUrl: data.html_url || '',
-            summary: data.name || `发现新版本 ${tag}，建议更新体验`,
+            summary: data.name || `发现新版本 ${tag}`,
           });
           onNotify(`发现新版本 ${tag}`);
         } else {
           setUpdateCheckResult({
             status: 'latest',
             latestTag: tag || `v${APP_VERSION}`,
-            summary: `当前 v${APP_VERSION} 已是最新版本`,
+            summary: `当前 v${APP_VERSION} 已经是最新版啦`,
           });
           onNotify(`当前 v${APP_VERSION} 已是最新版本`);
         }
@@ -239,16 +428,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         setUpdateCheckResult({
           status: 'latest',
           latestTag: `v${APP_VERSION}`,
-          summary: `当前 v${APP_VERSION} 已是最新版本`,
+          summary: `当前 v${APP_VERSION} 已经是最新版啦`,
         });
         onNotify(`当前 v${APP_VERSION} 已是最新版本`);
       }
     } catch {
       setUpdateCheckResult({
         status: 'offline',
-        summary: '当前处于离线状态，联网后可随时检测新版本',
+        summary: '当前没连网，联网后随时可以点这里查新版',
       });
-      onNotify('当前离线，联网后可检查版本更新');
+      onNotify('当前离线，联网后再查');
     } finally {
       setCheckingUpdate(false);
     }
@@ -263,83 +452,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const brandGuide = getBrandKeepAliveTip(
-    permStatus.deviceManufacturer,
-    permStatus.deviceBrand
-  );
-
-  const toggleSection = (key: SectionKey) => {
-    // 手风琴互斥展开：打开一项时自动收起其他项，始终保持页面短小清爽不累手！
-    setOpenSections((prev) => {
-      const nextOpen = !prev[key];
-      return {
-        theme: false,
-        auto: false,
-        rules: false,
-        budget: false,
-        data: false,
-        [key]: nextOpen,
-      };
-    });
-  };
-
-  // 指纹安全锁状态
-  const [bioStatusText, setBioStatusText] = useState<string>('');
-  const [bioChecking, setBioChecking] = useState(false);
-
-  // 三指截屏后台监听自检日志（按需展开）
-  const [diagOpen, setDiagOpen] = useState(false);
-  const [diagInfo, setDiagInfo] = useState<CaptureDiagnosticsInfo | null>(null);
-
-  const loadCaptureDiagnostics = async () => {
-    const info = await getCaptureDiagnosticsNative();
-    setDiagInfo(info);
-  };
-
-  // 规则测试模拟器
-  const [simSender] = useState('95555');
-  const [simText, setSimText] = useState(
-    '【招商银行】您尾号8821储蓄卡12月24日18:15在瑞幸咖啡消费人民币19.90元，余额2560.10元。'
-  );
-
-  // 小白白话规则向导状态
-  const [showAddRule, setShowAddRule] = useState(false);
-  const [expertRegexMode, setExpertRegexMode] = useState(false);
-  const [ruleName, setRuleName] = useState('');
-  const [plainSenders, setPlainSenders] = useState('');
-  const [plainKeywords, setPlainKeywords] = useState('消费 付款 扣款');
-  const [ruleType, setRuleType] = useState<'expense' | 'income'>('expense');
-  const [ruleCategoryId, setRuleCategoryId] = useState('');
-  const [rawRegexSender, setRawRegexSender] = useState('.*');
-  const [rawRegexPattern, setRawRegexPattern] = useState('消费[^\\d]{0,10}(\\d+(?:\\.\\d{1,2})?)元');
-
-  const [scanDays, setScanDays] = useState(settings.defaultScanSmsDays || 14);
-  const backupInputRef = useRef<HTMLInputElement | null>(null);
-  const csvInputRef = useRef<HTMLInputElement | null>(null);
-
-  const activeTheme =
-    THEME_PRESETS.find((t) => t.id === settings.themeId) || THEME_PRESETS[0];
-  const activeAutoCount = [
-    permStatus.notificationListenerEnabled,
-    permStatus.smsPermissionGranted,
-    permStatus.mediaImagesPermissionGranted && settings.screenshotWatchEnabled,
-  ].filter(Boolean).length;
-  const enabledRulesCount = rules.filter((r) => r.enabled).length;
-
-  const previewCandidate = parseRawEventOffline(
-    {
-      id: 'sim',
-      source: 'sms',
-      packageOrSender: simSender,
-      content: simText,
-      timestamp: Date.now(),
-    },
-    rules,
-    merchantMappings,
-    categories,
-    accounts
-  );
-
   const handleToggleBiometricLock = async () => {
     setBioChecking(true);
     try {
@@ -348,34 +460,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       if (settings.biometricLockEnabled) {
         if (support.available) {
-          const auth = await authenticateWithBiometric(
-            '关闭指纹安全锁',
-            '请验证本人指纹以关闭启动锁'
-          );
+          const auth = await authenticateWithBiometric('关闭指纹锁', '验一下本人指纹再关闭');
           if (!auth.authenticated) {
-            onNotify(auth.error || '指纹验证未通过，未关闭安全锁');
+            onNotify(auth.error || '指纹没通过，没关闭');
             return;
           }
         }
         onUpdateSettings({ biometricLockEnabled: false });
-        onNotify('已关闭指纹识别启动锁');
+        onNotify('已关闭指纹锁');
         return;
       }
 
       if (!support.available) {
-        onNotify(support.statusText || '当前设备未检测到可用指纹硬件');
+        onNotify(support.statusText || '这部手机暂不支持指纹识别');
         return;
       }
 
-      const auth = await authenticateWithBiometric(
-        '启用指纹安全锁',
-        '验证本人指纹后，今后进入 APP 将需要指纹解锁'
-      );
+      const auth = await authenticateWithBiometric('开启指纹锁', '验完指纹后，以后打开软件需要指纹进入');
       if (auth.authenticated) {
         onUpdateSettings({ biometricLockEnabled: true });
-        onNotify('指纹安全锁已开启，下次进入 APP 需验证本人身份');
+        onNotify('指纹锁已开启');
       } else {
-        onNotify(auth.error || '指纹验证未通过，未开启安全锁');
+        onNotify(auth.error || '指纹没通过');
       }
     } finally {
       setBioChecking(false);
@@ -387,9 +493,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       'neonledger://add?amount=28.5&type=expense&merchant=星巴克&account=微信支付&note=快捷指令';
     try {
       await navigator.clipboard.writeText(sample);
-      onNotify('已复制 iOS 快捷指令 URL 模板');
+      onNotify('已复制苹果快捷指令链接');
     } catch {
-      onNotify('复制失败，请手动选中复制');
+      onNotify('复制失败，请手动长按复制');
     }
   };
 
@@ -405,7 +511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCreateRule = () => {
     const name = ruleName.trim();
     if (!name) {
-      onNotify('请先给这条规则起个名字（例如：农商银行消费）');
+      onNotify('先给这条规则起个名字吧（比如：农商银行扣款）');
       return;
     }
 
@@ -417,13 +523,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         new RegExp(rawRegexSender);
         new RegExp(rawRegexPattern);
       } catch {
-        onNotify('正则表达式语法有误，请检查或切回「小白简单模式」');
+        onNotify('公式写错了，可以切回「大白话模式」自动生成');
         return;
       }
       senderPattern = rawRegexSender.trim() || '.*';
       contentPattern = rawRegexPattern.trim();
     } else {
-      // 小白白话自动编译为安全可靠的正则
       const senderWords = plainSenders
         .split(/[\s,，、]+/)
         .map((s) => s.trim())
@@ -436,7 +541,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         .map((s) => s.trim())
         .filter(Boolean);
       if (kwWords.length === 0) {
-        onNotify('请至少填写或点选一个金额前面的关键词（如：消费、付款）');
+        onNotify('至少选一个金额前面的字（比如：消费、付款）');
         return;
       }
       const kwGroup = kwWords.map(escapeRegexLiteral).join('|');
@@ -457,21 +562,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setRuleName('');
     setPlainSenders('');
     setShowAddRule(false);
-    onNotify(`已添加规则「${name}」，可在上方测试框直接验证效果`);
+    onNotify(`已学会识别「${name}」`);
   };
 
   const renderSectionHeader = (
-    key: SectionKey,
+    key: SettingsSectionKey,
     icon: React.ReactNode,
     title: string,
-    summary: string
+    summary?: string
   ) => {
     const isOpen = openSections[key];
     return (
       <button
         type="button"
         onClick={() => toggleSection(key)}
-        className="w-full p-4 flex items-center justify-between gap-3 text-left cursor-pointer"
+        className="w-full p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
       >
         <div className="flex items-center gap-3 min-w-0">
           <div
@@ -487,9 +592,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
               {title}
             </div>
-            <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              {summary}
-            </div>
+            {summary && (
+              <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {summary}
+              </div>
+            )}
           </div>
         </div>
         <div className="shrink-0" style={{ color: 'var(--text-muted)' }}>
@@ -504,18 +611,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="space-y-3.5">
-      <div className="pt-1">
+    <div className="space-y-3">
+      <div className="pt-1 flex items-center justify-between">
         <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
           设置
         </h1>
-        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-          点击对应条目展开设置 · 清爽分组不累手
-        </p>
+        {onOpenOnboarding && (
+          <button
+            type="button"
+            onClick={onOpenOnboarding}
+            className="px-2.5 py-1 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+            style={{
+              background: 'color-mix(in srgb, var(--neon-primary) 12%, var(--bg-card))',
+              color: 'var(--neon-primary)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <BookOpen size={12} />
+            <span>新手指南</span>
+          </button>
+        )}
       </div>
 
-      {/* 0. 指纹安全锁（修复窄屏折行错位，紧凑单行不换行） */}
-      <div className="neon-card-accent p-4 space-y-3">
+      {/* 0. 指纹锁 */}
+      <div className="neon-card-accent p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div
@@ -529,11 +648,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 flex-nowrap">
-                <span
-                  className="text-sm font-bold whitespace-nowrap"
-                  style={{ color: 'var(--text-primary)' }}
-                >
-                  指纹安全锁
+                <span className="text-sm font-bold whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
+                  指纹锁
                 </span>
                 {settings.biometricLockEnabled && (
                   <span
@@ -543,12 +659,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       color: 'var(--neon-income)',
                     }}
                   >
-                    已保护
+                    已开启
                   </span>
                 )}
               </div>
               <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                进入 APP 验证本人指纹（支持锁屏兜底）
+                打开软件时验证本人指纹
               </div>
             </div>
           </div>
@@ -573,12 +689,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {settings.biometricLockEnabled && (
           <label
-            className="flex items-center justify-between gap-2 text-xs pt-2.5 cursor-pointer"
+            className="flex items-center justify-between gap-2 text-xs pt-2 cursor-pointer"
             style={{ borderTop: '1px solid var(--border-subtle)' }}
           >
             <span className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-secondary)' }}>
               <Lock size={13} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
-              <span className="truncate">切后台再返回时重新验证指纹</span>
+              <span className="truncate">切去别的软件再回来时重新验指纹</span>
             </span>
             <input
               type="checkbox"
@@ -591,23 +707,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {bioStatusText && (
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            设备状态：{bioStatusText}
+            {bioStatusText}
           </div>
         )}
       </div>
 
-      {/* 1. 外观与预设风格（可折叠，浅色/暗黑清晰分组共 10 套） */}
+      {/* 1. 主题皮肤（暖杏纸白置顶默认 + 每套专属手绘贴片） */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'theme',
           <Palette size={17} />,
-          `外观与预设皮肤（${THEME_PRESETS.length}套）`,
-          `当前：${activeTheme.name} · 霓虹发光${settings.showNeonGlow ? '开' : '关'}`
+          '主题皮肤与手绘装饰',
+          `当前：${activeTheme.name} · ${activeTheme.decorTag}`
         )}
         {openSections.theme && (
           <div className="motion-expand px-4 pb-4 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             <div className="flex items-center justify-between pt-3 text-xs">
-              <span style={{ color: 'var(--text-secondary)' }}>启用霓虹微光特效</span>
+              <span style={{ color: 'var(--text-secondary)' }}>卡片柔光效果</span>
               <input
                 type="checkbox"
                 checked={settings.showNeonGlow}
@@ -617,8 +733,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             {([
-              { label: '浅色极简系（日间护眼）', list: THEME_PRESETS.filter((t) => !t.isDark) },
-              { label: '暗黑霓虹系（夜间/墨黑）', list: THEME_PRESETS.filter((t) => t.isDark) },
+              { label: '浅色手账系（白天护眼）', list: THEME_PRESETS.filter((t) => !t.isDark) },
+              { label: '暗色柔光系（晚上不刺眼）', list: THEME_PRESETS.filter((t) => t.isDark) },
             ]).map((group) => (
               <div key={group.label} className="space-y-1.5">
                 <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -637,12 +753,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           background: active
                             ? 'color-mix(in srgb, var(--neon-primary) 12%, var(--bg-input))'
                             : 'var(--bg-input)',
-                          border: `1px solid ${active ? 'var(--neon-primary)' : 'var(--border-subtle)'}`,
+                          border: `1.5px solid ${active ? 'var(--neon-primary)' : 'var(--border-subtle)'}`,
                         }}
                       >
                         <div className="min-w-0 pr-2">
-                          <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                          <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap" style={{ color: 'var(--text-primary)' }}>
                             <span className="truncate">{theme.name}</span>
+                            <span
+                              className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium"
+                              style={{
+                                background: 'var(--bg-card-solid)',
+                                color: 'var(--text-secondary)',
+                                border: '1px solid var(--border-subtle)',
+                              }}
+                            >
+                              {theme.decorTag}
+                            </span>
                             {active && <CheckCircle2 size={13} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />}
                           </div>
                           <div className="text-[10.5px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
@@ -671,20 +797,285 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 2. Android 自动记账与三指截屏识账通道（可折叠，零无障碍） */}
+      {/* 2. AI 模型与免费钥匙（从 AI 复盘统一搬迁至此！） */}
+      <div className="neon-card overflow-hidden">
+        {renderSectionHeader(
+          'ai',
+          <Bot size={17} />,
+          'AI 模型与免费钥匙',
+          aiConfig.apiKey.trim()
+            ? `已连好：${activeAiPreset.name}`
+            : '还没填钥匙 · 点此 1 分钟免费领'
+        )}
+        {openSections.ai && (
+          <div className="motion-expand px-4 pb-4 pt-3 space-y-3.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+            {/* 免费小白专区 */}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--neon-income)' }}>
+                <Gift size={14} />
+                新手推荐 · 免费用（不用花钱）
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {freeAiPresets.map((p) => {
+                  const active = aiConfig.provider === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectAiProvider(p.id)}
+                      className="px-3 py-2.5 rounded-xl flex items-center justify-between text-left transition-all cursor-pointer"
+                      style={{
+                        background: active
+                          ? 'color-mix(in srgb, var(--neon-income) 12%, var(--bg-input))'
+                          : 'var(--bg-input)',
+                        border: `1.5px solid ${active ? 'var(--neon-income)' : 'var(--border-subtle)'}`,
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                          {p.name}
+                        </div>
+                        <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          已自动配好免费模型，拿钥匙填进来就能用
+                        </div>
+                      </div>
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+                        style={{
+                          background: 'color-mix(in srgb, var(--neon-income) 16%, transparent)',
+                          color: 'var(--neon-income)',
+                        }}
+                      >
+                        {p.badge}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 其他主流大模型 */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
+                其他大模型（有账号的直接选）
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {proAiPresets.map((p) => {
+                  const active = aiConfig.provider === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectAiProvider(p.id)}
+                      className="px-2.5 py-2 rounded-xl text-left transition-all cursor-pointer"
+                      style={{
+                        background: active
+                          ? 'color-mix(in srgb, var(--neon-primary) 13%, var(--bg-input))'
+                          : 'var(--bg-input)',
+                        border: `1px solid ${active ? 'var(--neon-primary)' : 'var(--border-subtle)'}`,
+                      }}
+                    >
+                      <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {p.name}
+                      </div>
+                      <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        {p.badge}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3 步领免费钥匙教程 */}
+            <div
+              className="p-3 rounded-2xl space-y-2"
+              style={{
+                background: 'color-mix(in srgb, var(--neon-primary) 7%, var(--bg-input))',
+                border: '1px solid var(--border-strong)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAiGuide((v) => !v)}
+                  className="text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  style={{ color: 'var(--neon-primary)' }}
+                >
+                  <HelpCircle size={14} />
+                  3 步免费领钥匙教程
+                </button>
+                {activeAiPreset.registerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyRegisterUrl(activeAiPreset.registerUrl)}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                    style={{
+                      background: 'var(--neon-primary)',
+                      color: 'var(--on-neon-primary)',
+                    }}
+                  >
+                    <Copy size={11} />
+                    复制网址
+                  </button>
+                )}
+              </div>
+
+              {showAiGuide && (
+                <ol className="space-y-1.5 text-[11px] leading-relaxed pl-4 list-decimal" style={{ color: 'var(--text-secondary)' }}>
+                  {activeAiPreset.setupSteps.map((step, idx) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ol>
+              )}
+            </div>
+
+            {/* 粘贴钥匙 + 测试连通 */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold flex items-center gap-1" style={{ color: 'var(--text-primary)' }}>
+                <KeyRound size={13} style={{ color: 'var(--neon-primary)' }} />
+                <span>粘贴你的 AI 钥匙（只存在你手机里）</span>
+              </div>
+              <div className="flex gap-2">
+                <div
+                  className="flex-1 flex items-center gap-1.5 px-3 py-2 rounded-xl"
+                  style={{
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border-strong)',
+                  }}
+                >
+                  <input
+                    type={showKey ? 'text' : 'password'}
+                    value={aiConfig.apiKey}
+                    onChange={(e) => handleApiKeyInput(e.target.value)}
+                    placeholder="把领到的那一串字符粘这里"
+                    className="flex-1 bg-transparent text-xs outline-none font-mono min-w-0"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePasteApiKey}
+                    className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer shrink-0"
+                    style={{
+                      background: 'color-mix(in srgb, var(--neon-primary) 12%, transparent)',
+                      color: 'var(--neon-primary)',
+                    }}
+                  >
+                    粘贴
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((v) => !v)}
+                    className="p-1 cursor-pointer shrink-0"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={testingAi}
+                  onClick={handleTestAiKey}
+                  className="px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+                  style={{
+                    background: 'var(--neon-primary)',
+                    color: 'var(--on-neon-primary)',
+                  }}
+                >
+                  {testingAi ? <Loader2 size={13} className="animate-spin" /> : <PlugZap size={13} />}
+                  测试
+                </button>
+              </div>
+              {aiErrorMsg && (
+                <div className="text-[11px]" style={{ color: 'var(--neon-expense)' }}>
+                  {aiErrorMsg}
+                </div>
+              )}
+            </div>
+
+            {/* 高级选项默认收起 */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowAiAdvanced((v) => !v)}
+                className="text-[11px] flex items-center gap-1 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <Sliders size={12} />
+                {showAiAdvanced ? '收起高级选项' : '高级选项（普通用户不用管）'}
+              </button>
+
+              {showAiAdvanced && (
+                <div className="motion-expand mt-2 space-y-2.5 p-3 rounded-xl" style={{ background: 'var(--bg-input)' }}>
+                  <div className="space-y-1.5">
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      模型名
+                    </div>
+                    {activeAiPreset.models.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {activeAiPreset.models.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => onUpdateAiConfig({ model: m })}
+                            className={`px-2.5 py-1 text-[10px] font-mono cursor-pointer ${
+                              aiConfig.model === m ? 'neon-pill neon-pill-active font-semibold' : 'neon-pill'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <input
+                      value={aiConfig.model}
+                      onChange={(e) => onUpdateAiConfig({ model: e.target.value })}
+                      placeholder="模型 ID"
+                      className="w-full px-3 py-1.5 rounded-lg text-xs font-mono outline-none"
+                      style={{
+                        background: 'var(--bg-elevated)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      接口地址
+                    </div>
+                    <input
+                      value={aiConfig.baseUrl}
+                      onChange={(e) => onUpdateAiConfig({ baseUrl: e.target.value })}
+                      className="w-full px-3 py-1.5 rounded-lg text-[11px] font-mono outline-none"
+                      style={{
+                        background: 'var(--bg-elevated)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3. 自动记账与三指截屏 */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'auto',
           <Cpu size={17} />,
-          '自动记账与三指截屏识账',
+          '自动记账与三指截屏',
           permStatus.isNativeAndroid
-            ? `已开启 ${activeAutoCount}/3 通道 · 默认回溯近 ${scanDays} 天短信`
-            : '通知监听 / 银行短信回溯 / 三指截屏离线 OCR 识账'
+            ? `已开 ${activeAutoCount}/3 项 · 截屏 / 通知 / 短信`
+            : '截屏识图、通知栏与银行短信自动记账'
         )}
         {openSections.auto && (
           <div className="motion-expand px-4 pb-4 pt-3 space-y-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-            <div className="flex items-center justify-between text-[11px]">
-              <span style={{ color: 'var(--text-muted)' }}>全通道无需无障碍 · 适配主流安卓全机型</span>
+            <div className="flex items-center justify-end text-[11px]">
               <button
                 type="button"
                 onClick={onRefreshPermissions}
@@ -692,11 +1083,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 style={{ color: 'var(--neon-primary)' }}
               >
                 <RefreshCw size={12} />
-                刷新
+                刷新权限状态
               </button>
             </div>
 
-            {/* Android 14+ 「仅允许部分照片」暗坑拦截警告 */}
             {permStatus.mediaImagesPartialOnly && (
               <div
                 className="p-2.5 rounded-xl flex items-start justify-between gap-2 text-[11px]"
@@ -709,7 +1099,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="flex items-start gap-1.5 min-w-0 leading-relaxed">
                   <AlertTriangle size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--neon-warn)' }} />
                   <span>
-                    当前仅授予了「部分照片」权限，新截屏无法自动识别！请在系统权限 → 照片和视频中改为<strong>「始终全部允许」</strong>。
+                    相册权限选成了「仅部分照片」，新截屏读不到！点右侧去改成<strong>「始终全部允许」</strong>。
                   </span>
                 </div>
                 <button
@@ -725,7 +1115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
-            {/* 核心推荐：三指截屏自动识账（离线 OCR + 免费智谱视觉精识，完全无需无障碍） */}
+            {/* 三指截屏自动记账 */}
             <div
               className="p-3 rounded-2xl space-y-2.5"
               style={{
@@ -733,16 +1123,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 border: '1px solid color-mix(in srgb, var(--neon-primary) 34%, transparent)',
               }}
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <Camera size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--neon-primary)' }} />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                      三指截屏自动识账（双引擎 · 无需无障碍）
-                    </div>
-                    <div className="text-[10px] leading-relaxed mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      在微信/支付宝/外卖任意页三指下滑截屏 → 离线 OCR 自动识别金额与商户，并智能猜测分类和“大概干了什么” → 顶部临时弹出审核窗（平时屏幕零悬浮条）
-                    </div>
+              <div className="flex items-start gap-2.5">
+                <Camera size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--neon-primary)' }} />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                    三指截屏自动记账
+                  </div>
+                  <div className="text-[10.5px] leading-relaxed mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    在微信、支付宝或外卖页三指截屏，自动认出金额和商家并在顶部弹出小框确认（聊天截图会自动跳过）
                   </div>
                 </div>
               </div>
@@ -752,12 +1140,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="button"
                   onClick={async () => {
                     if (!permStatus.isNativeAndroid) {
-                      onNotify('请在安卓真机安装 APK 后授予相册截屏读取权限');
+                      onNotify('装到安卓手机上后点这里开启相册权限');
                       return;
                     }
                     const ok = await requestMediaImagesPermission();
                     onRefreshPermissions();
-                    onNotify(ok ? '已授予相册截屏权限，三指截屏即可自动识账！' : '未授予相册权限');
+                    onNotify(ok ? '相册权限已开好，去试试三指截屏吧！' : '还没开启相册权限');
                   }}
                   className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
                   style={{
@@ -769,14 +1157,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       : 'var(--on-neon-primary)',
                   }}
                 >
-                  {permStatus.mediaImagesPermissionGranted ? '1. 相册权限 ✓' : '1. 授相册权限'}
+                  {permStatus.mediaImagesPermissionGranted ? '1. 读相册 ✓' : '1. 开启读相册'}
                 </button>
 
                 <button
                   type="button"
                   onClick={async () => {
                     if (!permStatus.isNativeAndroid) {
-                      onNotify('请在安卓真机安装 APK 后授予悬浮窗权限');
+                      onNotify('装到安卓手机上后点这里开启弹窗权限');
                       return;
                     }
                     await openOverlaySettings();
@@ -791,7 +1179,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       : 'var(--on-neon-primary)',
                   }}
                 >
-                  {permStatus.overlayPermissionGranted ? '2. 悬浮审核窗 ✓' : '2. 授悬浮窗'}
+                  {permStatus.overlayPermissionGranted ? '2. 顶部弹窗 ✓' : '2. 开启顶部弹窗'}
                 </button>
 
                 {permStatus.mediaImagesPermissionGranted && (
@@ -800,11 +1188,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onClick={() => {
                       const next = !settings.screenshotWatchEnabled;
                       onUpdateSettings({ screenshotWatchEnabled: next });
-                      onNotify(
-                        next
-                          ? '已开启三指截屏自动识账！普通聊天截图会自动忽略，只对账单弹窗'
-                          : '已暂停三指截屏自动监听'
-                      );
+                      onNotify(next ? '三指截屏自动记账已开启' : '已暂停三指截屏监听');
                     }}
                     className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
                     style={{
@@ -817,7 +1201,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       border: '1px solid var(--border-subtle)',
                     }}
                   >
-                    {settings.screenshotWatchEnabled ? '自动监听：开' : '自动监听：关'}
+                    {settings.screenshotWatchEnabled ? '自动识别：开' : '自动识别：关'}
                   </button>
                 )}
 
@@ -835,7 +1219,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       border: '1px solid var(--border-strong)',
                     }}
                   >
-                    测试识别最近截屏
+                    测一下刚截的图
                   </button>
                 )}
 
@@ -854,7 +1238,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       border: '1px solid var(--border-subtle)',
                     }}
                   >
-                    {diagOpen ? '收起自检' : '监听自检'}
+                    {diagOpen ? '收起自检' : '查原因'}
                   </button>
                 )}
               </div>
@@ -870,7 +1254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
-                      后台监听自检状态
+                      截屏监听状态
                     </span>
                     <button
                       type="button"
@@ -878,15 +1262,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="text-[10px] font-semibold cursor-pointer"
                       style={{ color: 'var(--neon-primary)' }}
                     >
-                      刷新日志
+                      刷新
                     </button>
                   </div>
                   {diagInfo ? (
                     <>
                       <div className="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-                        <span>服务：{diagInfo.serviceRunning ? '运行中 ✓' : '未运行 ✗'}</span>
-                        <span>相册通道：{diagInfo.mediaObserverActive ? '开 ✓' : '关 ✗'}</span>
-                        <span>直连目录：{diagInfo.watchedDirsCount} 个</span>
+                        <span>后台运行：{diagInfo.serviceRunning ? '正常 ✓' : '未启动 ✗'}</span>
+                        <span>相册监听：{diagInfo.mediaObserverActive ? '开 ✓' : '关 ✗'}</span>
+                        <span>监控文件夹：{diagInfo.watchedDirsCount} 个</span>
                       </div>
                       {diagInfo.logs.length > 0 ? (
                         <div className="space-y-0.5 font-mono text-[10px] pt-1" style={{ borderTop: '1px solid var(--border-subtle)' }}>
@@ -897,11 +1281,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           ))}
                         </div>
                       ) : (
-                        <div style={{ color: 'var(--text-muted)' }}>暂无截屏事件记录</div>
+                        <div style={{ color: 'var(--text-muted)' }}>还没有收到截屏记录</div>
                       )}
                     </>
                   ) : (
-                    <div style={{ color: 'var(--text-muted)' }}>正在读取原生监听状态…</div>
+                    <div style={{ color: 'var(--text-muted)' }}>读取中…</div>
                   )}
                 </div>
               )}
@@ -911,7 +1295,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 style={{ borderTop: '1px solid var(--border-subtle)' }}
               >
                 <span style={{ color: 'var(--text-secondary)' }}>
-                  审核弹窗默认勾选「入账后顺手删掉这张截图」
+                  记完账顺手帮我删掉这张截屏
                 </span>
                 <input
                   type="checkbox"
@@ -922,11 +1306,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
 
               <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                💡 也可在相册/微信里把任意账单图点「分享 → 时光记本」直接识图审核入账
+                💡 也可以在相册或微信里把账单图点「分享 → 时光记本」直接记账
               </div>
             </div>
 
-            {/* 通知监听 */}
+            {/* 通知栏自动记账 */}
             <div
               className="p-3 rounded-2xl flex items-center justify-between gap-2"
               style={{ background: 'var(--bg-input)' }}
@@ -935,10 +1319,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <BellRing size={16} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
                 <div className="min-w-0">
                   <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                    通知栏实时监听（全自动）
+                    收付款通知自动记账
                   </div>
                   <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                    拦截微信、支付宝及银行动账推送自动记账
+                    微信、支付宝或银行发消息时自动记下来
                   </div>
                 </div>
               </div>
@@ -946,7 +1330,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 onClick={async () => {
                   if (!permStatus.isNativeAndroid) {
-                    onNotify('请在安卓真机安装 APK 后点击开启通知使用权');
+                    onNotify('装到安卓手机后点这里开启通知权限');
                     return;
                   }
                   await openNotificationSettings();
@@ -961,7 +1345,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     : 'var(--on-neon-primary)',
                 }}
               >
-                {permStatus.notificationListenerEnabled ? '已开启' : '去授权'}
+                {permStatus.notificationListenerEnabled ? '已开启' : '去开启'}
               </button>
             </div>
 
@@ -974,10 +1358,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <MessageSquareText size={16} className="shrink-0" style={{ color: 'var(--neon-secondary)' }} />
                 <div className="min-w-0">
                   <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                    银行短信监听 + 历史扫描
+                    银行短信自动记账
                   </div>
                   <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                    回溯最近 N 天银行卡与话费短信
+                    自动读取银行卡和话费消费短信
                   </div>
                 </div>
               </div>
@@ -985,12 +1369,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 onClick={async () => {
                   if (!permStatus.isNativeAndroid) {
-                    onNotify('请在安卓真机安装 APK 后授予短信权限');
+                    onNotify('装到安卓手机后点这里开启短信权限');
                     return;
                   }
                   const ok = await requestSmsPermission();
                   onRefreshPermissions();
-                  onNotify(ok ? '短信权限已授予' : '短信权限未授予');
+                  onNotify(ok ? '短信权限已开启' : '还没开启短信权限');
                 }}
                 className="px-3 py-1.5 rounded-xl text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer"
                 style={{
@@ -1002,11 +1386,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     : 'var(--on-neon-primary)',
                 }}
               >
-                {permStatus.smsPermissionGranted ? '已授权' : '去授权'}
+                {permStatus.smsPermissionGranted ? '已开启' : '去开启'}
               </button>
             </div>
 
-            {/* 电池白名单 + 智能按机型展示保活引导 */}
+            {/* 防止后台被清理 */}
             <div
               className="p-3 rounded-2xl space-y-2"
               style={{ background: 'var(--bg-input)' }}
@@ -1016,7 +1400,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <BatteryCharging size={16} className="shrink-0" style={{ color: 'var(--neon-warn)' }} />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                      后台保活（防系统休眠杀进程）
+                      防后台被手机清理
                     </div>
                     <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
                       {brandGuide.brandLabel}
@@ -1028,7 +1412,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     onClick={async () => {
                       if (!permStatus.isNativeAndroid) {
-                        onNotify('安装到安卓手机后可一键申请加入电池白名单');
+                        onNotify('装到安卓手机后可一键加电池白名单');
                         return;
                       }
                       await requestIgnoreBatteryOptimizations();
@@ -1059,7 +1443,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       border: '1px solid color-mix(in srgb, var(--neon-warn) 45%, transparent)',
                     }}
                   >
-                    应用保活
+                    去开后台
                   </button>
                 </div>
               </div>
@@ -1075,7 +1459,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
-            {/* 一键扫描最近短信 */}
+            {/* 一键读最近短信 */}
             <div
               className="p-3 rounded-2xl flex items-center justify-between gap-2"
               style={{
@@ -1084,7 +1468,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
             >
               <div className="flex items-center gap-1.5 text-xs">
-                <span style={{ color: 'var(--text-primary)' }}>扫描近</span>
+                <span style={{ color: 'var(--text-primary)' }}>补读最近</span>
                 <select
                   value={scanDays}
                   onChange={(e) => {
@@ -1114,31 +1498,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap"
                 style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
               >
-                {syncing ? '扫描中...' : '立即读取'}
+                {syncing ? '读取中...' : '立即补读'}
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* 3. 自定义识别规则与测试（小白白话向导，可折叠） */}
+      {/* 4. 教它认识新短信 / 新通知 */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'rules',
           <Sparkles size={17} />,
-          '自动识别规则与测试',
-          `已启 ${enabledRulesCount}/${rules.length} 条规则 · 支持大白话新增`
+          '教它认识新短信 / 通知',
+          `已启用 ${enabledRulesCount} 条识别规则`
         )}
         {openSections.rules && (
           <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-            {/* 短信测试区 */}
             <div
               className="p-3 rounded-2xl space-y-2"
               style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  试试粘贴一条短信/通知看能不能识别
+                  粘贴一条短信试试看认不认得
                 </span>
                 <button
                   type="button"
@@ -1147,14 +1530,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
                 >
                   <Play size={11} />
-                  测试入账
+                  试记一笔
                 </button>
               </div>
               <textarea
                 rows={2}
                 value={simText}
                 onChange={(e) => setSimText(e.target.value)}
-                placeholder="在这里粘贴你的银行/外卖/充值短信..."
+                placeholder="把银行/外卖/充值短信贴这里..."
                 className="w-full p-2.5 rounded-xl text-xs outline-none resize-none"
                 style={{
                   background: 'var(--bg-elevated)',
@@ -1165,7 +1548,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 {previewCandidate ? (
                   <span>
-                    识别成功：{previewCandidate.type === 'expense' ? '支出' : '收入'}{' '}
+                    认出来了：{previewCandidate.type === 'expense' ? '支出' : '收入'}{' '}
                     <b style={{ color: 'var(--neon-income)' }}>
                       {settings.currencySymbol}
                       {previewCandidate.amount.toFixed(2)}
@@ -1175,13 +1558,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                 ) : (
                   <span style={{ color: 'var(--neon-expense)' }}>
-                    暂未识别到金额，点下面“教它认识新短信”3秒钟搞定
+                    这条还不认识，点下面按钮教一下就行
                   </span>
                 )}
               </div>
             </div>
 
-            {/* 教它认识新短信（大白话向导） */}
             <button
               type="button"
               onClick={() => setShowAddRule((v) => !v)}
@@ -1193,7 +1575,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
             >
               <Plus size={14} />
-              {showAddRule ? '收起新增规则向导' : '教它认识新短信 / 新通知（不用懂代码）'}
+              {showAddRule ? '收起' : '教它认识新短信（3 步就行）'}
             </button>
 
             {showAddRule && (
@@ -1203,7 +1585,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                    {expertRegexMode ? '极客正则模式' : '大白话简单模式'}
+                    {expertRegexMode ? '专业公式模式' : '简单大白话模式'}
                   </span>
                   <button
                     type="button"
@@ -1212,14 +1594,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     style={{ color: 'var(--neon-primary)' }}
                   >
                     <Sliders size={11} />
-                    {expertRegexMode ? '切回大白话模式' : '切换高级正则'}
+                    {expertRegexMode ? '切回大白话' : '换专业模式'}
                   </button>
                 </div>
 
                 <input
                   value={ruleName}
                   onChange={(e) => setRuleName(e.target.value)}
-                  placeholder="第1步：起个名字（例如：农商银行扣款、美团外卖）"
+                  placeholder="1. 起个名字（如：农商银行扣款）"
                   className="w-full px-3 py-2 rounded-xl text-xs outline-none"
                   style={{
                     background: 'var(--bg-elevated)',
@@ -1228,7 +1610,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }}
                 />
 
-                {/* 支出 / 收入大按钮 */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1245,7 +1626,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }`,
                     }}
                   >
-                    记为「支出」
+                    算「支出」
                   </button>
                   <button
                     type="button"
@@ -1262,7 +1643,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }`,
                     }}
                   >
-                    记为「收入」
+                    算「收入」
                   </button>
                 </div>
 
@@ -1270,12 +1651,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <>
                     <div className="space-y-1">
                       <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        第2步：谁发的消息？（选填，多个词用空格隔开）
+                        2. 谁发来的？（可不填）
                       </div>
                       <input
                         value={plainSenders}
                         onChange={(e) => setPlainSenders(e.target.value)}
-                        placeholder="例：农商银行 96668（不填则匹配全部来源）"
+                        placeholder="例：农商银行 96668"
                         className="w-full px-3 py-2 rounded-xl text-xs outline-none"
                         style={{
                           background: 'var(--bg-elevated)',
@@ -1287,7 +1668,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div className="space-y-1.5">
                       <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                        第3步：金额前面常出现什么字？（点下方常用词或自己打）
+                        3. 金额前面一般写着什么字？
                       </div>
                       <input
                         value={plainKeywords}
@@ -1324,7 +1705,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <input
                       value={rawRegexSender}
                       onChange={(e) => setRawRegexSender(e.target.value)}
-                      placeholder="发件人/包名正则"
+                      placeholder="发件人正则"
                       className="w-full px-3 py-2 rounded-xl text-xs font-mono outline-none"
                       style={{
                         background: 'var(--bg-elevated)',
@@ -1335,7 +1716,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <input
                       value={rawRegexPattern}
                       onChange={(e) => setRawRegexPattern(e.target.value)}
-                      placeholder="金额捕获正则（第1括号匹配金额）"
+                      placeholder="金额捕获正则"
                       className="w-full px-3 py-2 rounded-xl text-xs font-mono outline-none"
                       style={{
                         background: 'var(--bg-elevated)',
@@ -1356,12 +1737,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     border: '1px solid var(--border-subtle)',
                   }}
                 >
-                  <option value="">自动智能分配分类（推荐）</option>
+                  <option value="">自动猜分类（推荐）</option>
                   {categories
                     .filter((c) => c.type === ruleType)
                     .map((c) => (
                       <option key={c.id} value={c.id}>
-                        固定归类到：{c.name}
+                        固定归到：{c.name}
                       </option>
                     ))}
                 </select>
@@ -1372,12 +1753,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="w-full py-2.5 rounded-xl text-xs font-bold cursor-pointer"
                   style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
                 >
-                  保存这条识别规则
+                  保存规则
                 </button>
               </div>
             )}
 
-            {/* 清爽的已启用规则列表（不展示吓人的正则源码） */}
             <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
               {rules.map((r) => (
                 <div
@@ -1422,7 +1802,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onClick={() => setPendingDeleteRule(r)}
                         className="p-1 cursor-pointer"
                         style={{ color: 'var(--neon-expense)' }}
-                        title="删除自定义规则"
+                        title="删除规则"
                       >
                         <Trash2 size={13} />
                       </button>
@@ -1435,20 +1815,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 4. 预算与防重参数（可折叠） */}
+      {/* 5. 预算与防重复记账 */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'budget',
           <Wallet size={17} />,
-          '预算与去重参数',
-          `月预算 ${settings.currencySymbol}${settings.monthlyBudget} · 日预算 ${settings.currencySymbol}${settings.dailyBudget} · ${settings.dedupWindowSeconds}秒去重`
+          '预算与防重复记账',
+          `月预算 ${settings.currencySymbol}${settings.monthlyBudget} · 日预算 ${settings.currencySymbol}${settings.dailyBudget}`
         )}
         {openSections.budget && (
           <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  月度预算 ({settings.currencySymbol})
+                  每月预算 ({settings.currencySymbol})
                 </span>
                 <input
                   type="number"
@@ -1466,7 +1846,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <label className="space-y-1">
                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  每日复盘预算 ({settings.currencySymbol})
+                  每天预算 ({settings.currencySymbol})
                 </span>
                 <input
                   type="number"
@@ -1485,7 +1865,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <label className="flex items-center justify-between gap-2 text-xs pt-1">
-              <span style={{ color: 'var(--text-secondary)' }}>多源去重窗口（同金额自动合并秒数）</span>
+              <span style={{ color: 'var(--text-secondary)' }}>防重复记账（多少秒内相同金额合并成 1 笔）</span>
               <input
                 type="number"
                 min={10}
@@ -1506,13 +1886,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 5. 账单导入、本地离线备份与 iOS 快捷指令（可折叠） */}
+      {/* 6. 导入账单与本地备份 */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'data',
           <FolderArchive size={17} />,
-          '数据导入、备份与 iOS 同步',
-          '微信/支付宝 CSV · JSON 全量备份 · iOS 快捷指令'
+          '账单导入与本地备份',
+          '导入微信/支付宝账单 · 导出或恢复备份'
         )}
         {openSections.data && (
           <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
@@ -1528,7 +1908,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
               >
                 <FileUp size={14} style={{ color: 'var(--neon-primary)' }} />
-                导入账单 CSV
+                导入微信/支付宝账单
               </button>
 
               <button
@@ -1542,7 +1922,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
               >
                 <Download size={14} style={{ color: 'var(--neon-income)' }} />
-                导出备份 JSON
+                保存本地备份
               </button>
 
               <button
@@ -1556,7 +1936,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
               >
                 <Upload size={14} style={{ color: 'var(--neon-secondary)' }} />
-                恢复备份文件
+                从备份恢复
               </button>
 
               <button
@@ -1570,11 +1950,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
               >
                 <Sparkles size={14} />
-                加载演示账单
+                填几笔体验账单
               </button>
             </div>
 
-            {/* iOS 快捷指令 */}
+            {/* 苹果手机快捷指令 */}
             <div
               className="p-3 rounded-2xl space-y-2"
               style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}
@@ -1582,7 +1962,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
                   <Smartphone size={14} style={{ color: 'var(--neon-primary)' }} />
-                  iOS 快捷指令离线记账协议
+                  苹果手机快捷指令记账
                 </div>
                 <button
                   type="button"
@@ -1616,7 +1996,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 border: '1px solid color-mix(in srgb, var(--neon-expense) 38%, transparent)',
               }}
             >
-              清空所有交易流水（保留自定义分类、日记与萌宠）
+              清空当前账本全部流水（保留日记和萌宠）
             </button>
 
             <input
@@ -1645,162 +2025,142 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 6. 关于时光记本 · 当前版本检查更新与联系作者（隐藏仓库地址保护隐私） */}
-      <div className="neon-card p-3.5 space-y-3">
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="./icon-512.png"
-              alt="时光记本"
-              className="w-10 h-10 rounded-2xl object-cover shrink-0 shadow-sm"
-              style={{ border: '1px solid var(--border-subtle)' }}
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                  时光记本
-                </span>
+      {/* 7. 版本更新、联系作者与新手引导（可折叠收起！） */}
+      <div className="neon-card overflow-hidden">
+        {renderSectionHeader(
+          'about',
+          <img
+            src="./icon-512.png"
+            alt="时光记本"
+            className="w-7 h-7 rounded-lg object-cover"
+          />,
+          `关于时光记本 · v${APP_VERSION}`,
+          '检查更新 · 联系作者 · 新手指南'
+        )}
+        {openSections.about && (
+          <div className="motion-expand px-4 pb-4 pt-3 space-y-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                当前版本 <strong style={{ color: 'var(--text-primary)' }}>v{APP_VERSION}</strong>
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={handleCheckUpdate}
+                className="px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 active:scale-95 transition-transform disabled:opacity-60"
+                style={{
+                  background: 'var(--neon-primary)',
+                  color: 'var(--on-neon-primary)',
+                }}
+              >
+                {checkingUpdate ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={12} />
+                )}
+                <span>{checkingUpdate ? '检测中' : '检查更新'}</span>
+              </button>
+            </div>
+
+            {updateCheckResult.status !== 'idle' && (
+              <div
+                className="motion-expand px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-[11px]"
+                style={{
+                  background:
+                    updateCheckResult.status === 'available'
+                      ? 'color-mix(in srgb, var(--neon-income) 12%, var(--bg-input))'
+                      : 'var(--bg-input)',
+                  border: `1px solid ${
+                    updateCheckResult.status === 'available'
+                      ? 'var(--neon-income)'
+                      : 'var(--border-subtle)'
+                  }`,
+                }}
+              >
                 <span
-                  className="px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums"
+                  className="min-w-0 leading-snug"
                   style={{
-                    background: 'color-mix(in srgb, var(--neon-primary) 14%, var(--bg-input))',
-                    color: 'var(--neon-primary)',
+                    color:
+                      updateCheckResult.status === 'available'
+                        ? 'var(--neon-income)'
+                        : 'var(--text-secondary)',
                   }}
                 >
-                  v{APP_VERSION}
+                  {updateCheckResult.summary}
                 </span>
-                <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-                  Build {APP_BUILD_CODE}
-                </span>
+                {updateCheckResult.status === 'available' && updateCheckResult.releaseUrl && (
+                  <a
+                    href={updateCheckResult.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 whitespace-nowrap"
+                    style={{
+                      background: 'var(--bg-card-solid)',
+                      color: 'var(--neon-primary)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <span>去下载</span>
+                    <ExternalLink size={10} />
+                  </a>
+                )}
               </div>
-              <div className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                纯离线自动记账 · 手绘日记 · 3D 萌宠
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={checkingUpdate}
-            onClick={handleCheckUpdate}
-            className="px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 active:scale-95 transition-transform disabled:opacity-60"
-            style={{
-              background: 'var(--neon-primary)',
-              color: 'var(--on-neon-primary)',
-            }}
-          >
-            {checkingUpdate ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : (
-              <RefreshCw size={12} />
             )}
-            <span>{checkingUpdate ? '检测中' : '检查更新'}</span>
-          </button>
-        </div>
 
-        {updateCheckResult.status !== 'idle' && (
-          <div
-            className="motion-expand px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-[11px]"
-            style={{
-              background:
-                updateCheckResult.status === 'available'
-                  ? 'color-mix(in srgb, var(--neon-income) 12%, var(--bg-input))'
-                  : 'var(--bg-input)',
-              border: `1px solid ${
-                updateCheckResult.status === 'available'
-                  ? 'var(--neon-income)'
-                  : 'var(--border-subtle)'
-              }`,
-            }}
-          >
-            <span
-              className="min-w-0 leading-snug"
-              style={{
-                color:
-                  updateCheckResult.status === 'available'
-                    ? 'var(--neon-income)'
-                    : 'var(--text-secondary)',
-              }}
+            <div
+              className="px-3 py-2.5 rounded-2xl flex items-center justify-between gap-2"
+              style={{ background: 'var(--bg-input)' }}
             >
-              {updateCheckResult.summary}
-            </span>
-            {updateCheckResult.status === 'available' && updateCheckResult.releaseUrl && (
-              <a
-                href={updateCheckResult.releaseUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 whitespace-nowrap"
+              <div className="flex items-center gap-2 min-w-0">
+                <Mail size={15} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                    联系作者
+                  </div>
+                  <div className="text-[10.5px] font-mono truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {AUTHOR_FEEDBACK_EMAIL}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyAuthorEmail}
+                className="px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap active:scale-95 transition-transform"
                 style={{
                   background: 'var(--bg-card-solid)',
                   color: 'var(--neon-primary)',
-                  border: '1px solid var(--border-subtle)',
+                  border: '1px solid var(--border-strong)',
                 }}
               >
-                <span>获取新版</span>
-                <ExternalLink size={10} />
-              </a>
+                <Copy size={11} />
+                <span>复制邮箱</span>
+              </button>
+            </div>
+
+            {onOpenOnboarding && (
+              <button
+                type="button"
+                onClick={onOpenOnboarding}
+                className="w-full py-2 rounded-xl text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                style={{
+                  background: 'var(--bg-input)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <BookOpen size={12} />
+                <span>打开新手功能指南</span>
+              </button>
             )}
           </div>
         )}
-
-        {/* 联系作者 · 问题反馈与功能引导 */}
-        <div
-          className="pt-2.5 space-y-2"
-          style={{ borderTop: '1px solid var(--border-subtle)' }}
-        >
-          <div
-            className="px-3 py-2.5 rounded-2xl flex items-center justify-between gap-2"
-            style={{ background: 'var(--bg-input)' }}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Mail size={15} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
-              <div className="min-w-0">
-                <div className="text-[11px] font-bold" style={{ color: 'var(--text-primary)' }}>
-                  联系作者 · 问题反馈
-                </div>
-                <div className="text-[10.5px] font-mono truncate" style={{ color: 'var(--text-secondary)' }}>
-                  {AUTHOR_FEEDBACK_EMAIL}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyAuthorEmail}
-              className="px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap active:scale-95 transition-transform"
-              style={{
-                background: 'var(--bg-card-solid)',
-                color: 'var(--neon-primary)',
-                border: '1px solid var(--border-strong)',
-              }}
-            >
-              <Copy size={11} />
-              <span>复制邮箱</span>
-            </button>
-          </div>
-
-          {onOpenOnboarding && (
-            <button
-              type="button"
-              onClick={onOpenOnboarding}
-              className="w-full py-1.5 rounded-xl text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              style={{
-                background: 'var(--bg-input)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              <BookOpen size={12} />
-              <span>查看新手功能引导</span>
-            </button>
-          )}
-        </div>
       </div>
 
       {/* 3 秒冷静期防呆弹窗：清空当前账本全部流水 */}
       <SafeDeleteModal
         open={confirmClearTxModal}
         title="确定要清空当前账本全部流水吗？"
-        targetSummary="当前账本的所有收支交易记录将被永久清空"
-        description="自定义分类、手绘日记与 3D 萌宠数据将会保留。强烈建议清空前先「导出备份 JSON」。"
+        targetSummary="当前账本的所有收支记录都会被清空"
+        description="自定义分类、手绘日记和 3D 萌宠会保留。清空前建议先点「保存本地备份」。"
         confirmLabel="确认清空"
         onCancel={() => setConfirmClearTxModal(false)}
         onConfirm={() => {
@@ -1814,7 +2174,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         open={Boolean(pendingDeleteRule)}
         title="确定要删除这条识别规则吗？"
         targetSummary={pendingDeleteRule ? `规则「${pendingDeleteRule.name}」` : undefined}
-        description="删除后该自定义短信/通知识别规则将立即失效，需手动重新创建。"
+        description="删掉后这种短信就不会再按它自动识别了。"
         onCancel={() => setPendingDeleteRule(null)}
         onConfirm={() => {
           if (pendingDeleteRule) {

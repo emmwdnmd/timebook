@@ -74,15 +74,16 @@ import { HomeView } from './components/HomeView';
 import { StatsView } from './components/StatsView';
 import { ReviewSubMode, ReviewView } from './components/ReviewView';
 import { PetView } from './components/PetView';
-import { SettingsView } from './components/SettingsView';
+import { SettingsSectionKey, SettingsView } from './components/SettingsView';
 import { QuickAddSheet } from './components/QuickAddSheet';
 import { SharedBookModal } from './components/SharedBookModal';
 import { BiometricLockScreen } from './components/BiometricLockScreen';
 import { LiquidBottomNav } from './components/LiquidBottomNav';
 import { OnboardingModal } from './components/OnboardingModal';
+import { ThemeDecorOverlay } from './components/ThemeDecorOverlay';
 import { hapticLight, hapticSuccess } from './services/haptics';
 
-const ONBOARDING_STORAGE_KEY = 'timebook_onboarded_v1';
+const ONBOARDING_STORAGE_KEY = 'timebook_guide_v1_1';
 
 type TabId = 'home' | 'stats' | 'review' | 'pet' | 'settings';
 
@@ -99,10 +100,14 @@ export const App: React.FC = () => {
     pet: false,
     settings: false,
   });
-  const [reviewSubTarget, setReviewSubTarget] = useState<{
+  const [reviewSubTarget] = useState<{
     mode: ReviewSubMode;
     dateKey?: string;
     scope?: 'daily' | 'monthly';
+    nonce: number;
+  } | null>(null);
+  const [settingsOpenTarget, setSettingsOpenTarget] = useState<{
+    section: SettingsSectionKey;
     nonce: number;
   } | null>(null);
   const [reviewActiveSubMode, setReviewActiveSubMode] = useState<ReviewSubMode>('overview');
@@ -203,19 +208,11 @@ export const App: React.FC = () => {
       setState(loaded);
       applyTheme(loaded.settings.themeId, loaded.settings.showNeonGlow);
       setHydrated(true);
-      // 仅对全新零数据安装用户弹出 3 页开箱引导；已有账单或日记的老用户自动标记跳过不打扰
+      // 首次打开本版本时弹出大白话 5 页新手指南（看完或跳过后记录不再重复弹，设置/流水里随时可再看）
       try {
         const seen = localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
-        const hasHistoryData =
-          loaded.transactions.length > 0 ||
-          Object.keys(loaded.diaryEntries || {}).length > 0 ||
-          Object.keys(loaded.dailyNotes || {}).length > 0;
         if (!seen) {
-          if (hasHistoryData) {
-            localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
-          } else {
-            setOnboardingOpen(true);
-          }
+          setOnboardingOpen(true);
         }
       } catch {
         // ignore storage access issues
@@ -1028,8 +1025,17 @@ export const App: React.FC = () => {
     { id: 'settings', label: '设置', icon: Settings },
   ];
 
+  const openSettingsSection = useCallback(
+    (section: SettingsSectionKey) => {
+      setSettingsOpenTarget({ section, nonce: Date.now() });
+      switchTab('settings');
+    },
+    [switchTab]
+  );
+
   return (
     <div className="app-shell">
+      <ThemeDecorOverlay themeId={state.settings.themeId} />
       {toast && <div className="toast-banner">{toast}</div>}
 
       <main ref={mainScrollRef} className="scroll-container">
@@ -1055,8 +1061,9 @@ export const App: React.FC = () => {
                 setEditingTx(tx);
                 setSheetOpen(true);
               }}
-              onOpenAutoSettings={() => switchTab('settings')}
+              onOpenAutoSettings={() => openSettingsSection('auto')}
               onOpenBookModal={() => setBookModalOpen(true)}
+              onOpenGuide={() => setOnboardingOpen(true)}
             />
           </div>
         )}
@@ -1128,7 +1135,7 @@ export const App: React.FC = () => {
               onAddSchedule={handleAddSchedule}
               onToggleSchedule={handleToggleSchedule}
               onDeleteSchedule={handleDeleteSchedule}
-              onUpdateAiConfig={handleUpdateAiConfig}
+              onOpenAiSettings={() => openSettingsSection('ai')}
               onSaveAiReview={handleSaveAiReview}
               onDeleteAiReview={handleDeleteAiReview}
               onEditTransaction={(tx) => {
@@ -1153,10 +1160,7 @@ export const App: React.FC = () => {
                 setEditingTx(null);
                 setSheetOpen(true);
               }}
-              onOpenAiSetup={() => {
-                setReviewSubTarget({ mode: 'ai', nonce: Date.now() });
-                switchTab('review');
-              }}
+              onOpenAiSetup={() => openSettingsSection('ai')}
               onNotify={showToast}
             />
           </div>
@@ -1166,7 +1170,10 @@ export const App: React.FC = () => {
           <div className={activeTab === 'settings' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <SettingsView
               isActive={activeTab === 'settings'}
+              initialOpenSection={settingsOpenTarget?.section}
+              initialOpenNonce={settingsOpenTarget?.nonce}
               settings={state.settings}
+              aiConfig={state.aiConfig}
               rules={state.rules}
               categories={state.categories}
               accounts={state.accounts}
@@ -1174,6 +1181,7 @@ export const App: React.FC = () => {
               permStatus={permStatus}
               syncing={syncing}
               onUpdateSettings={handleUpdateSettings}
+              onUpdateAiConfig={handleUpdateAiConfig}
               onRefreshPermissions={refreshPermissions}
               onScanRecentSms={(days) => handleScanRecentSms(days)}
               onToggleRule={(ruleId) =>

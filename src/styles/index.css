@@ -3,28 +3,28 @@
 :root {
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
-  /* 默认对齐极简霜白，防止首次启动闪黑 */
-  --bg-base: #f3f6fb;
-  --bg-elevated: #ffffff;
-  --bg-card: rgba(255, 255, 255, 0.9);
-  --bg-card-solid: #ffffff;
-  --bg-input: #edf1f8;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #94a3b8;
-  --border-subtle: rgba(79, 70, 229, 0.13);
-  --border-strong: rgba(79, 70, 229, 0.38);
-  --neon-primary: #4f46e5;
+  /* 默认对齐暖杏纸白，防止首次启动闪色 */
+  --bg-base: #f5ece0;
+  --bg-elevated: #fffdf8;
+  --bg-card: rgba(255, 253, 248, 0.9);
+  --bg-card-solid: #fffdf8;
+  --bg-input: #efe4d6;
+  --text-primary: #2b1f17;
+  --text-secondary: #6e5a4b;
+  --text-muted: #a69282;
+  --border-subtle: rgba(194, 103, 30, 0.16);
+  --border-strong: rgba(194, 103, 30, 0.42);
+  --neon-primary: #c2671e;
   --on-neon-primary: #ffffff;
-  --neon-secondary: #06b6d4;
-  --neon-expense: #e11d48;
-  --neon-income: #059669;
-  --neon-warn: #d97706;
-  --glow-primary: 0 4px 18px rgba(79, 70, 229, 0.2);
-  --glow-expense: 0 4px 14px rgba(225, 29, 72, 0.16);
-  --glow-income: 0 4px 14px rgba(5, 150, 105, 0.16);
-  --bg-radial-1: rgba(79, 70, 229, 0.08);
-  --bg-radial-2: rgba(6, 182, 212, 0.08);
+  --neon-secondary: #e3923f;
+  --neon-expense: #d94352;
+  --neon-income: #15803d;
+  --neon-warn: #ca8a04;
+  --glow-primary: 0 4px 18px rgba(194, 103, 30, 0.18);
+  --glow-expense: 0 4px 14px rgba(217, 67, 82, 0.14);
+  --glow-income: 0 4px 14px rgba(21, 128, 61, 0.15);
+  --bg-radial-1: rgba(227, 146, 63, 0.14);
+  --bg-radial-2: rgba(194, 103, 30, 0.08);
 }
 
 * {
@@ -69,6 +69,8 @@ textarea {
 }
 
 .scroll-container {
+  position: relative;
+  z-index: 1;
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;

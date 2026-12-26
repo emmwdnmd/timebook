@@ -68,7 +68,7 @@ interface ReviewViewProps {
   onAddSchedule: (item: Omit<ScheduleItem, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onToggleSchedule: (id: string) => void;
   onDeleteSchedule: (id: string) => void;
-  onUpdateAiConfig: (patch: Partial<AiConfig>) => void;
+  onOpenAiSettings: () => void;
   onSaveAiReview: (review: SavedAiReview) => void;
   onDeleteAiReview: (key: string) => void;
   onEditTransaction: (tx: Transaction) => void;
@@ -101,7 +101,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   onAddSchedule,
   onToggleSchedule,
   onDeleteSchedule,
-  onUpdateAiConfig,
+  onOpenAiSettings,
   onSaveAiReview,
   onDeleteAiReview,
   onEditTransaction,
@@ -231,32 +231,21 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   };
 
   const modeIndex = subMode === 'overview' ? 0 : subMode === 'ai' ? 1 : 2;
-  const headerSubtitle =
-    subMode === 'overview'
-      ? '收支日历 · 行程闹钟 · 随记'
-      : subMode === 'ai'
-      ? '大模型深度洞察消费习惯'
-      : '手绘水彩纸 · 翻页书册 · 彩印';
 
   return (
     <div className="space-y-3">
       {/* 顶部标题 + 精致三栏弹性滑块切换（日历 | AI复盘 | 日记） */}
       <div className="space-y-2 pt-0.5">
         <div className="flex items-center justify-between gap-2">
-          <div>
-            <h1 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {subMode === 'overview'
-                ? detailOpen
-                  ? '当日详盘'
-                  : '时光日历'
-                : subMode === 'ai'
-                ? 'AI 复盘'
-                : '手绘日记'}
-            </h1>
-            <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
-              {headerSubtitle}
-            </p>
-          </div>
+          <h1 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            {subMode === 'overview'
+              ? detailOpen
+                ? '当日详盘'
+                : '时光日历'
+              : subMode === 'ai'
+              ? 'AI 复盘'
+              : '手绘日记'}
+          </h1>
 
           <div
             className="relative grid grid-cols-3 p-1 rounded-2xl text-[11px] font-semibold shrink-0"
@@ -1065,7 +1054,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             initialDateKey={aiTarget.dateKey}
             initialScope={aiTarget.scope}
             resetSignal={resetSignal}
-            onUpdateAiConfig={onUpdateAiConfig}
+            onOpenAiSettings={onOpenAiSettings}
             onSaveAiReview={onSaveAiReview}
             onDeleteAiReview={onDeleteAiReview}
             onNotify={onNotify}

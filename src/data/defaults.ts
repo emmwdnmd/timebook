@@ -100,7 +100,7 @@ export const SHARED_BOOK_PRESETS: Array<{
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  themeId: 'minimal-frost', // 默认使用极简霜白预设风格
+  themeId: 'warm-latte', // 默认使用护眼暖杏纸白预设风格
   monthlyBudget: 4000,
   dailyBudget: 150,
   dedupWindowSeconds: 60,
