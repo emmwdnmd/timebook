@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CalendarClock,
   CalendarDays,
@@ -9,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileUp,
+  HelpCircle,
   MessageSquareText,
   MoreHorizontal,
   PartyPopper,
@@ -51,6 +53,7 @@ import { DatePickerModal } from './DatePickerModal';
 import { CurrencyVaultCard } from './CurrencyVaultCard';
 import { FxLiveStatus } from './CurrencyPickerModal';
 import { SafeDeleteModal } from './SafeDeleteModal';
+import { SmsSyncRangeModal } from './SmsSyncRangeModal';
 import { openSourceSmsNative } from '../services/nativeBridge';
 import { hapticLight } from '../services/haptics';
 
@@ -68,7 +71,7 @@ interface HomeViewProps {
   settings: AppSettings;
   permStatus: NativePermissionStatus;
   syncing: boolean;
-  onScanRecentSms: () => void;
+  onScanSmsRange: (startDateKey: string, endDateKey: string) => void;
   onSyncPendingEvents: () => void;
   onImportCsvFile: (file: File) => void;
   onEditTransaction: (tx: Transaction) => void;
@@ -120,7 +123,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   settings,
   permStatus,
   syncing,
-  onScanRecentSms,
+  onScanSmsRange,
   onSyncPendingEvents,
   onImportCsvFile,
   onEditTransaction,
@@ -161,6 +164,8 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   const [batchMode, setBatchMode] = useState(false);
   const [selectedTxIds, setSelectedTxIds] = useState<string[]>([]);
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
+  const [smsSyncModalOpen, setSmsSyncModalOpen] = useState(false);
+  const [balanceBreakdownOpen, setBalanceBreakdownOpen] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   // 切走再返回「流水」栏时，自动收起展开的搜索栏、快捷工具栏与批量多选态，保持初始清爽态
@@ -172,6 +177,8 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
       setBatchMode(false);
       setSelectedTxIds([]);
       setBatchDeleteModalOpen(false);
+      setSmsSyncModalOpen(false);
+      setBalanceBreakdownOpen(false);
     }
   }, [isActive]);
 
@@ -227,13 +234,33 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     });
     let allTimeIncome = 0;
     let allTimeExpense = 0;
+    let allTimeIncomeCount = 0;
+    let allTimeExpenseCount = 0;
+    const monthStatMap = new Map<
+      string,
+      { monthKey: string; income: number; expense: number; count: number }
+    >();
     transactions.forEach((t) => {
       if (resolveTxCurrency(t, primaryCurrency) !== primaryCurrency) return;
-      if (t.type === 'expense') allTimeExpense += t.amount;
-      else allTimeIncome += t.amount;
+      const mk = getMonthKey(t.timestamp);
+      const entry = monthStatMap.get(mk) || { monthKey: mk, income: 0, expense: 0, count: 0 };
+      entry.count += 1;
+      if (t.type === 'expense') {
+        allTimeExpense += t.amount;
+        allTimeExpenseCount += 1;
+        entry.expense += t.amount;
+      } else {
+        allTimeIncome += t.amount;
+        allTimeIncomeCount += 1;
+        entry.income += t.amount;
+      }
+      monthStatMap.set(mk, entry);
     });
     const initBal = accounts.reduce((s, a) => s + (a.initialBalance || 0), 0);
     const totalRemaining = initBal + allTimeIncome - allTimeExpense;
+    const monthBreakdown = [...monthStatMap.values()].sort((a, b) =>
+      b.monthKey.localeCompare(a.monthKey)
+    );
 
     const budgetTarget = selectedDayKey ? settings.dailyBudget : settings.monthlyBudget;
     const budgetPercent =
@@ -243,11 +270,27 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
       income,
       net: income - expense,
       totalRemaining,
+      initBal,
+      allTimeIncome,
+      allTimeExpense,
+      allTimeIncomeCount,
+      allTimeExpenseCount,
+      monthBreakdown,
       budgetTarget,
       budgetPercent,
       overBudget: budgetTarget > 0 && expense > budgetTarget,
     };
   }, [scopedTransactions, transactions, accounts, selectedDayKey, settings.dailyBudget, settings.monthlyBudget, primaryCurrency]);
+
+  const jumpToMonthKey = (monthKey: string) => {
+    const [y, m] = monthKey.split('-').map((n) => Number.parseInt(n, 10));
+    if (!y || !m) return;
+    const now = new Date();
+    const diff = (y - now.getFullYear()) * 12 + (m - (now.getMonth() + 1));
+    setSelectedDayKey(null);
+    setMonthOffset(Math.min(0, diff));
+    setBalanceBreakdownOpen(false);
+  };
 
   const filteredList = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
@@ -590,13 +633,18 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                 {Math.abs(summary.net).toFixed(2)}
               </div>
             </div>
-            <div
-              className="px-2 py-0.5 rounded-lg inline-flex items-center gap-1 text-[10.5px] tabular-nums font-semibold"
+            <button
+              type="button"
+              onClick={() => {
+                hapticLight();
+                setBalanceBreakdownOpen(true);
+              }}
+              className="px-2 py-0.5 rounded-lg inline-flex items-center gap-1 text-[10.5px] tabular-nums font-semibold cursor-pointer active:scale-95"
               style={{
                 background: 'var(--bg-input)',
                 color: summary.totalRemaining >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
               }}
-              title="全部历史收入减去全部历史支出后的当前总剩余"
+              title="点击查看总剩余是由哪些月份的账单汇总出来的"
             >
               <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>总剩余</span>
               <span>
@@ -604,7 +652,8 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                 {settings.currencySymbol}
                 {Math.abs(summary.totalRemaining).toFixed(2)}
               </span>
-            </div>
+              <HelpCircle size={10} style={{ color: 'var(--text-muted)' }} />
+            </button>
           </div>
         </div>
 
@@ -929,7 +978,10 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={permStatus.isNativeAndroid ? onScanRecentSms : onSyncPendingEvents}
+              onClick={() => {
+                hapticLight();
+                setSmsSyncModalOpen(true);
+              }}
               disabled={syncing}
               className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
               style={{
@@ -937,7 +989,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                 color: 'var(--neon-primary)',
                 border: '1px solid var(--border-strong)',
               }}
-              title="立即同步短信/待入账交易"
+              title="选择日期范围同步短信或刷新待入账"
             >
               <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
             </button>
@@ -1377,6 +1429,186 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         onSelect={(dateKey) => setSelectedDayKey(dateKey)}
         onClose={() => setCalendarOpen(false)}
       />
+
+      {/* 流水页按日期区间同步短信弹窗（先选从哪天到哪天，再刷入，告别古早旧短信混入！） */}
+      <SmsSyncRangeModal
+        open={smsSyncModalOpen}
+        todayDateKey={todayKey}
+        isNativeAndroid={permStatus.isNativeAndroid}
+        syncing={syncing}
+        transactions={transactions}
+        aiReviews={aiReviews}
+        dailyNotes={dailyNotes}
+        schedules={schedules}
+        currencySymbol={settings.currencySymbol}
+        dailyBudget={settings.dailyBudget}
+        onClose={() => setSmsSyncModalOpen(false)}
+        onSyncSmsRange={onScanSmsRange}
+        onSyncPendingOnly={onSyncPendingEvents}
+      />
+
+      {/* 总剩余全历史构成明细弹窗：一眼看清每一分钱来自哪个月，点任意月份直达排查/删除旧账单！ */}
+      {balanceBreakdownOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="sheet-backdrop"
+            style={{ zIndex: 91 }}
+            onClick={() => setBalanceBreakdownOpen(false)}
+          >
+            <div
+              className="sheet-panel"
+              style={{ maxHeight: '80vh' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="px-4 pt-4 pb-3 flex items-start justify-between gap-2 shrink-0"
+                style={{ borderBottom: '1px solid var(--border-subtle)' }}
+              >
+                <div>
+                  <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    总剩余构成明细
+                  </div>
+                  <div className="text-[10.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    总剩余 = 全部历史月份主货币总收入 − 总支出（含非本月记录）
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBalanceBreakdownOpen(false)}
+                  className="p-1.5 rounded-full cursor-pointer shrink-0"
+                  style={{ background: 'var(--bg-input)', color: 'var(--text-secondary)' }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3 overflow-y-auto flex-1 min-h-0">
+                <div
+                  className="p-3 rounded-2xl grid grid-cols-3 gap-2 text-center"
+                  style={{
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      历史总收入({summary.allTimeIncomeCount})
+                    </div>
+                    <div className="text-xs font-extrabold tabular-nums mt-0.5" style={{ color: 'var(--neon-income)' }}>
+                      +{settings.currencySymbol}
+                      {summary.allTimeIncome.toFixed(2)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      历史总支出({summary.allTimeExpenseCount})
+                    </div>
+                    <div className="text-xs font-extrabold tabular-nums mt-0.5" style={{ color: 'var(--neon-expense)' }}>
+                      -{settings.currencySymbol}
+                      {summary.allTimeExpense.toFixed(2)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      当前总剩余
+                    </div>
+                    <div
+                      className="text-xs font-extrabold tabular-nums mt-0.5"
+                      style={{
+                        color:
+                          summary.totalRemaining >= 0
+                            ? 'var(--neon-income)'
+                            : 'var(--neon-expense)',
+                      }}
+                    >
+                      {summary.totalRemaining >= 0 ? '+' : '-'}
+                      {settings.currencySymbol}
+                      {Math.abs(summary.totalRemaining).toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {summary.initBal !== 0 && (
+                  <div className="text-[11px] px-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    含账户初始余额：{summary.initBal >= 0 ? '+' : '-'}
+                    {settings.currencySymbol}
+                    {Math.abs(summary.initBal).toFixed(2)}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold px-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    按月份汇总（点任意月份直接切过去查看或批量删旧账）
+                  </div>
+                  {summary.monthBreakdown.length === 0 ? (
+                    <div className="py-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      暂无本国主货币历史流水
+                    </div>
+                  ) : (
+                    summary.monthBreakdown.map((m) => {
+                      const mNet = m.income - m.expense;
+                      const isCurViewing = !selectedDayKey && activeMonthKey === m.monthKey;
+                      return (
+                        <button
+                          key={m.monthKey}
+                          type="button"
+                          onClick={() => {
+                            hapticLight();
+                            jumpToMonthKey(m.monthKey);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99]"
+                          style={{
+                            background: isCurViewing
+                              ? 'color-mix(in srgb, var(--neon-primary) 12%, var(--bg-input))'
+                              : 'var(--bg-input)',
+                            border: `1px solid ${
+                              isCurViewing ? 'var(--neon-primary)' : 'var(--border-subtle)'
+                            }`,
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                              <span>{m.monthKey}</span>
+                              <span
+                                className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold"
+                                style={{
+                                  background: 'var(--bg-card-solid)',
+                                  color: 'var(--text-muted)',
+                                }}
+                              >
+                                {m.count} 笔
+                              </span>
+                            </div>
+                            <div className="text-[10px] tabular-nums mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              收 +{settings.currencySymbol}
+                              {m.income.toFixed(2)} · 支 -{settings.currencySymbol}
+                              {m.expense.toFixed(2)}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span
+                              className="text-xs font-extrabold tabular-nums"
+                              style={{
+                                color: mNet >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
+                              }}
+                            >
+                              {mNet >= 0 ? '+' : '-'}
+                              {settings.currencySymbol}
+                              {Math.abs(mNet).toFixed(2)}
+                            </span>
+                            <ChevronRight size={13} style={{ color: 'var(--text-muted)' }} />
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* 3 秒防呆确认弹窗：批量删除账单 */}
       <SafeDeleteModal

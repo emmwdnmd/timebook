@@ -87,6 +87,7 @@ import {
   isAndroidNative,
   requestPostNotificationPermissionNative,
   scanRecentSmsNative,
+  scanSmsInRangeNative,
   scheduleReminderNative,
   ShortcutTransactionPayload,
   syncCaptureConfig,
@@ -703,6 +704,32 @@ export const App: React.FC = () => {
       }
     },
     [permStatus.isNativeAndroid, ingestRawEvents, showToast, switchTab]
+  );
+
+  const handleScanSmsInRange = useCallback(
+    async (startDateKey: string, endDateKey: string) => {
+      if (!permStatus.isNativeAndroid) {
+        await syncPendingNative(false);
+        return;
+      }
+      setSyncing(true);
+      try {
+        const pending = await consumePendingNativeEvents();
+        const smsEvents = await scanSmsInRangeNative(startDateKey, endDateKey);
+        const rangeLabel =
+          startDateKey === endDateKey ? startDateKey : `${startDateKey} ~ ${endDateKey}`;
+        if (pending.length === 0 && smsEvents.length === 0) {
+          showToast(`${rangeLabel} 期间暂无可识别的动账短信`);
+          return;
+        }
+        ingestRawEvents([...pending, ...smsEvents], false);
+      } catch {
+        showToast('读取该时段短信失败，请先在设置中授予短信读取权限');
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [permStatus.isNativeAndroid, syncPendingNative, ingestRawEvents, showToast]
   );
 
   // === 全自动国际实时汇率静默同步（启动、回前台、定时自动实时拉取，告别手动刷新！） ===
@@ -1558,7 +1585,7 @@ export const App: React.FC = () => {
               settings={state.settings}
               permStatus={permStatus}
               syncing={syncing}
-              onScanRecentSms={() => handleScanRecentSms()}
+              onScanSmsRange={handleScanSmsInRange}
               onSyncPendingEvents={() => syncPendingNative(false)}
               onImportCsvFile={handleImportCsvFile}
               onEditTransaction={(tx) => {

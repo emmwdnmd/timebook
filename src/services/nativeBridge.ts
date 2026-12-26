@@ -25,7 +25,11 @@ interface AutoLedgerPluginInterface {
   openOverlaySettings(): Promise<void>;
   openAppDetailsSettings(): Promise<void>;
   requestIgnoreBatteryOptimizations(): Promise<void>;
-  scanRecentSms(options: { days: number }): Promise<{ events: RawCapturedEvent[] }>;
+  scanRecentSms(options: {
+    days?: number;
+    startMs?: number;
+    endMs?: number;
+  }): Promise<{ events: RawCapturedEvent[] }>;
   openSmsMessage(options: {
     sender?: string;
     threadId?: string;
@@ -233,6 +237,37 @@ export async function requestIgnoreBatteryOptimizations(): Promise<void> {
 export async function scanRecentSmsNative(days: number): Promise<RawCapturedEvent[]> {
   if (!isAndroidNative()) return [];
   const res = await AutoLedger.scanRecentSms({ days });
+  return Array.isArray(res?.events) ? res.events : [];
+}
+
+/**
+ * 精准按自定义起止日期（本地时间 YYYY-MM-DD 00:00:00 ~ YYYY-MM-DD 23:59:59.999）扫描短信，
+ * 避免把已平掉的古早旧短信重新刷入账本！
+ */
+export function dateRangeKeysToMs(
+  startDateKey: string,
+  endDateKey: string
+): { startMs: number; endMs: number; normalizedStart: string; normalizedEnd: string } {
+  const [sKey, eKey] =
+    startDateKey <= endDateKey ? [startDateKey, endDateKey] : [endDateKey, startDateKey];
+  const parseParts = (k: string) => {
+    const [y, m, d] = k.split('-').map((n) => Number.parseInt(n, 10));
+    return { y: y || 2026, m: m || 1, d: d || 1 };
+  };
+  const sp = parseParts(sKey);
+  const ep = parseParts(eKey);
+  const startMs = new Date(sp.y, sp.m - 1, sp.d, 0, 0, 0, 0).getTime();
+  const endMs = new Date(ep.y, ep.m - 1, ep.d, 23, 59, 59, 999).getTime();
+  return { startMs, endMs, normalizedStart: sKey, normalizedEnd: eKey };
+}
+
+export async function scanSmsInRangeNative(
+  startDateKey: string,
+  endDateKey: string
+): Promise<RawCapturedEvent[]> {
+  if (!isAndroidNative()) return [];
+  const { startMs, endMs } = dateRangeKeysToMs(startDateKey, endDateKey);
+  const res = await AutoLedger.scanRecentSms({ startMs, endMs });
   return Array.isArray(res?.events) ? res.events : [];
 }
 

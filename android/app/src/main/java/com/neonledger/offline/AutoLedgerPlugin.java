@@ -284,10 +284,23 @@ public class AutoLedgerPlugin extends Plugin {
             return;
         }
 
-        int days = call.getInt("days", 14);
-        if (days < 1) days = 1;
-        if (days > 365) days = 365;
-        long sinceMs = System.currentTimeMillis() - (days * 86400_000L);
+        Long startMsObj = call.getLong("startMs", 0L);
+        Long endMsObj = call.getLong("endMs", 0L);
+        long startMs = startMsObj != null ? startMsObj : 0L;
+        long endMs = endMsObj != null ? endMsObj : 0L;
+
+        long sinceMs;
+        long untilMs;
+        if (startMs > 0L) {
+            sinceMs = startMs;
+            untilMs = endMs >= startMs ? endMs : System.currentTimeMillis();
+        } else {
+            int days = call.getInt("days", 14);
+            if (days < 1) days = 1;
+            if (days > 365) days = 365;
+            untilMs = System.currentTimeMillis();
+            sinceMs = untilMs - (days * 86400_000L);
+        }
 
         JSArray events = new JSArray();
         Cursor cursor = null;
@@ -299,8 +312,11 @@ public class AutoLedgerPlugin extends Plugin {
                     Telephony.Sms.BODY,
                     Telephony.Sms.DATE
             };
-            String selection = Telephony.Sms.DATE + " >= ?";
-            String[] selectionArgs = new String[]{String.valueOf(sinceMs)};
+            String selection = Telephony.Sms.DATE + " >= ? AND " + Telephony.Sms.DATE + " <= ?";
+            String[] selectionArgs = new String[]{
+                    String.valueOf(sinceMs),
+                    String.valueOf(untilMs)
+            };
 
             cursor = ctx.getContentResolver().query(
                     Telephony.Sms.Inbox.CONTENT_URI,
@@ -318,7 +334,7 @@ public class AutoLedgerPlugin extends Plugin {
                 int idxDate = cursor.getColumnIndex(Telephony.Sms.DATE);
 
                 int scanned = 0;
-                while (cursor.moveToNext() && scanned < 600) {
+                while (cursor.moveToNext() && scanned < 1000) {
                     scanned++;
                     String addr = idxAddr >= 0 ? cursor.getString(idxAddr) : "";
                     String body = idxBody >= 0 ? cursor.getString(idxBody) : "";
