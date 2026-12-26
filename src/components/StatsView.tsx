@@ -1540,6 +1540,7 @@ const StatsViewImpl: React.FC<StatsViewProps> = ({
         dailyNotes={dailyNotes}
         schedules={schedules}
         currencySymbol={settings.currencySymbol}
+        primaryCurrency={settings.primaryCurrency || 'CNY'}
         dailyBudget={settings.dailyBudget}
         onSelect={() => {}}
         onSelectRange={(s, e) => {

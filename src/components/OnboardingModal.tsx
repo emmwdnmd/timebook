@@ -492,7 +492,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[9990] flex items-center justify-center p-3.5"
+      className="fixed inset-0 z-[96] flex items-center justify-center p-3.5"
       style={{ background: 'rgba(15, 23, 42, 0.56)', backdropFilter: 'blur(4px)' }}
     >
       <div

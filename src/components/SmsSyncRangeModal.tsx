@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CurrencyCode,
   DailyReviewNote,
   SavedAiReview,
   ScheduleItem,
@@ -27,6 +28,7 @@ interface SmsSyncRangeModalProps {
   dailyNotes?: Record<string, DailyReviewNote>;
   schedules?: ScheduleItem[];
   currencySymbol: string;
+  primaryCurrency?: CurrencyCode;
   dailyBudget: number;
   onClose: () => void;
   onSyncSmsRange: (startDateKey: string, endDateKey: string) => void;
@@ -68,6 +70,7 @@ export const SmsSyncRangeModal: React.FC<SmsSyncRangeModalProps> = ({
   dailyNotes,
   schedules,
   currencySymbol,
+  primaryCurrency,
   dailyBudget,
   onClose,
   onSyncSmsRange,
@@ -102,9 +105,18 @@ export const SmsSyncRangeModal: React.FC<SmsSyncRangeModalProps> = ({
 
   if (!open || typeof document === 'undefined') return null;
 
-  return createPortal(
-    <div className="sheet-backdrop" style={{ zIndex: 92 }} onClick={onClose}>
-      <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+  return (
+    <>
+      {createPortal(
+        <div
+          className="sheet-backdrop"
+          style={{ zIndex: 92 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+        >
+          <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         {/* 顶栏 */}
         <div
           className="px-4 pt-4 pb-3 flex items-start justify-between gap-2 shrink-0"
@@ -287,8 +299,11 @@ export const SmsSyncRangeModal: React.FC<SmsSyncRangeModalProps> = ({
           )}
         </div>
       </div>
+        </div>,
+        document.body
+      )}
 
-      {/* 复用全站主题节日日历进行起止日期区间选择 */}
+      {/* 复用全站主题节日日历进行起止日期区间选择（与父弹窗平级 Portal + zIndex=110，永远覆盖在最上方且不冒泡误关父弹窗） */}
       <DatePickerModal
         open={calendarOpen}
         title="选择要同步短信的起止日期"
@@ -296,11 +311,14 @@ export const SmsSyncRangeModal: React.FC<SmsSyncRangeModalProps> = ({
         rangeMode
         rangeStart={orderedStart}
         rangeEnd={orderedEnd}
+        zIndex={110}
+        confirmPrefix="确定选择"
         transactions={transactions}
         aiReviews={aiReviews}
         dailyNotes={dailyNotes}
         schedules={schedules}
         currencySymbol={currencySymbol}
+        primaryCurrency={primaryCurrency}
         dailyBudget={dailyBudget}
         onSelect={() => {}}
         onSelectRange={(s, e) => {
@@ -309,7 +327,6 @@ export const SmsSyncRangeModal: React.FC<SmsSyncRangeModalProps> = ({
         }}
         onClose={() => setCalendarOpen(false)}
       />
-    </div>,
-    document.body
+    </>
   );
 };

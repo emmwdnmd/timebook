@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, X } from 'lucide-react';
-import { DailyReviewNote, SavedAiReview, ScheduleItem, Transaction } from '../types/ledger';
+import { CurrencyCode, DailyReviewNote, SavedAiReview, ScheduleItem, Transaction } from '../types/ledger';
 import { HolidayCalendar } from './HolidayCalendar';
 import { formatDateKey } from '../services/reviewEngine';
 
@@ -14,11 +14,16 @@ interface DatePickerModalProps {
   dailyNotes?: Record<string, DailyReviewNote>;
   schedules?: ScheduleItem[];
   currencySymbol: string;
+  primaryCurrency?: CurrencyCode;
   dailyBudget?: number;
   /** 区间选择模式（供消费曲线自定义日期范围复用同一套日历） */
   rangeMode?: boolean;
   rangeStart?: string;
   rangeEnd?: string;
+  /** 二级弹窗层级（默认 110，确保从短信同步/曲线等任意一级弹窗内打开时永远浮在最上方） */
+  zIndex?: number;
+  /** 区间模式底部确认按钮前缀文案 */
+  confirmPrefix?: string;
   onSelectRange?: (startKey: string, endKey: string) => void;
   onSelect: (dateKey: string) => void;
   onClose: () => void;
@@ -33,10 +38,13 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
   dailyNotes,
   schedules,
   currencySymbol,
+  primaryCurrency,
   dailyBudget,
   rangeMode = false,
   rangeStart,
   rangeEnd,
+  zIndex = 110,
+  confirmPrefix = '确定查看',
   onSelectRange,
   onSelect,
   onClose,
@@ -115,7 +123,14 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
   };
 
   return createPortal(
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div
+      className="sheet-backdrop"
+      style={{ zIndex }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         <div
           className="flex items-center justify-between px-5 pt-4 pb-3"
@@ -209,6 +224,7 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
             dailyNotes={dailyNotes}
             schedules={schedules}
             currencySymbol={currencySymbol}
+            primaryCurrency={primaryCurrency}
             dailyBudget={dailyBudget}
             compact
             onChangeMonth={(y, m) => {
@@ -244,7 +260,9 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
                 color: 'var(--on-neon-primary)',
               }}
             >
-              确定查看 {draftStart.slice(5)} 至 {draftEnd.slice(5)}
+              {draftStart === draftEnd
+                ? `${confirmPrefix} ${draftStart}`
+                : `${confirmPrefix} ${draftStart.slice(5)} 至 ${draftEnd.slice(5)}`}
             </button>
           </div>
         )}

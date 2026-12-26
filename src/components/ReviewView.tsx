@@ -28,6 +28,7 @@ import {
   Transaction,
 } from '../types/ledger';
 import { buildDailyReviewReport, formatDateKey } from '../services/reviewEngine';
+import { resolveTxCurrency } from '../services/currencyEngine';
 import { getHolidayInfo } from '../data/holidays';
 import { IconBadge } from './IconBadge';
 import { HolidayCalendar } from './HolidayCalendar';
@@ -175,11 +176,17 @@ const ReviewViewImpl: React.FC<ReviewViewProps> = ({
     }> = [];
     const weeks = ['日', '一', '二', '三', '四', '五', '六'];
     const now = new Date();
+    const primaryCurrency = settings.primaryCurrency || 'CNY';
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       const key = formatDateKey(d.getTime());
       const exp = transactions
-        .filter((t) => t.type === 'expense' && formatDateKey(t.timestamp) === key)
+        .filter(
+          (t) =>
+            t.type === 'expense' &&
+            formatDateKey(t.timestamp) === key &&
+            resolveTxCurrency(t, primaryCurrency) === primaryCurrency
+        )
         .reduce((s, t) => s + t.amount, 0);
       list.push({
         key,
@@ -311,6 +318,7 @@ const ReviewViewImpl: React.FC<ReviewViewProps> = ({
               diaryEntries={diaryEntries}
               schedules={schedules}
               currencySymbol={settings.currencySymbol}
+              primaryCurrency={settings.primaryCurrency || 'CNY'}
               dailyBudget={settings.dailyBudget}
               resetSignal={resetSignal}
               onChangeMonth={(y, m) => {
@@ -1100,6 +1108,7 @@ const ReviewViewImpl: React.FC<ReviewViewProps> = ({
         dailyNotes={dailyNotes}
         schedules={schedules}
         currencySymbol={settings.currencySymbol}
+        primaryCurrency={settings.primaryCurrency || 'CNY'}
         dailyBudget={settings.dailyBudget}
         onSelect={handleSelectDateSync}
         onClose={() => setPickerOpen(false)}

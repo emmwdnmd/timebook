@@ -1,13 +1,13 @@
 {
-  "version": "2.2.2",
-  "versionCode": 60,
-  "title": "时光记本 v2.2.2（流水年月快跳弹窗 & 一键回到当日）",
+  "version": "2.2.3",
+  "versionCode": 61,
+  "title": "时光记本 v2.2.3（修复短信日期弹窗层级 & 全站 8 处体验修复）",
   "releaseDate": "2026-12-27",
-  "apkFileName": "TimeBook-v2.2.2-android.apk",
-  "apkSize": 37908002,
-  "sha256": "66a23b56b4464231eaa1d0b27ee3d6e25997d176799d45391d64eb120663405a",
-  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.2.2/TimeBook-v2.2.2-android.apk",
-  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.2.2",
+  "apkFileName": "TimeBook-v2.2.3-android.apk",
+  "apkSize": 37908458,
+  "sha256": "b3e281e56b395c3f969e77f01efc7d20324e4f886c2f64706b7485dea59c3f01",
+  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.2.3/TimeBook-v2.2.3-android.apk",
+  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.2.3",
   "directUrls": [],
   "mirrorPrefixes": [
     {
@@ -28,8 +28,8 @@
     }
   ],
   "highlights": [
-    "流水整月模式支持点击年月（如 2026年12月 ▾）弹出 12 个月快跳网格弹窗，直接跨年跨月跳转并标出有账单月份笔数",
-    "翻到任意历史月份或指定日期时，微条右侧与年月弹窗底栏均配备一键「回到当日」按钮，秒回今日流水并复位月份",
-    "完整包含 v2.2.1 按日期精准同步短信、总剩余全历史明细及免梯子高速应用内更新安装"
+    "修复同步短信时点「选日期」日历弹窗跑到当前弹窗底下的层级 Bug，且关闭子弹窗不再误关父弹窗",
+    "重构全站弹窗与遮罩层级：全局 Toast 永远浮在最顶层、隐私锁屏永远严密遮盖引导与全部弹窗、修复多处嵌套弹窗互相压盖",
+    "修复日历月度/每日收支未按本国主货币过滤外币的统计 Bug，以及切月/回到当日未退出批量多选的交互细节"
   ]
 }

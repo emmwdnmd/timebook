@@ -1,4 +1,5 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   CalendarDays,
@@ -1566,7 +1567,10 @@ export const App: React.FC = () => {
       <ThemeDecorOverlay
         themeId={activeCustomTheme ? activeCustomTheme.decorStyle : state.settings.themeId}
       />
-      {toast && <div className="toast-banner">{toast}</div>}
+      {toast &&
+        (typeof document !== 'undefined'
+          ? createPortal(<div className="toast-banner">{toast}</div>, document.body)
+          : <div className="toast-banner">{toast}</div>)}
 
       <main ref={mainScrollRef} className="scroll-container">
         {mountedTabs.home && activeBook && (

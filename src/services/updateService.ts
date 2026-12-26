@@ -1,7 +1,7 @@
 import { nativeHttpGetText } from './nativeBridge';
 
-export const CURRENT_APP_VERSION = '2.2.2';
-export const CURRENT_VERSION_CODE = 60;
+export const CURRENT_APP_VERSION = '2.2.3';
+export const CURRENT_VERSION_CODE = 61;
 
 const REPO_OWNER = 'emmwdnmd';
 const REPO_NAME = 'timebook';

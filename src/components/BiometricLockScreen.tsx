@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Eye,
   EyeOff,
@@ -85,9 +86,9 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
     }
   };
 
-  return (
+  const lockNode = (
     <div
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center px-5 text-center"
+      className="fixed inset-0 z-[10020] flex flex-col items-center justify-center px-5 text-center"
       style={{
         backgroundColor: 'var(--bg-base)',
         backgroundImage:
@@ -259,4 +260,6 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(lockNode, document.body) : lockNode;
 };

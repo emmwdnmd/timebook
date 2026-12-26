@@ -57,8 +57,9 @@ export const DiaryPrintOptionsModal: React.FC<DiaryPrintOptionsModalProps> = ({
   return createPortal(
     <div
       className="sheet-backdrop"
-      style={{ zIndex: 92 }}
-      onClick={() => {
+      style={{ zIndex: 112 }}
+      onClick={(e) => {
+        e.stopPropagation();
         if (!busy) onClose();
       }}
     >

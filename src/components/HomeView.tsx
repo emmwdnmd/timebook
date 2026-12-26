@@ -291,7 +291,9 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     const now = new Date();
     const diff = (y - now.getFullYear()) * 12 + (m - (now.getMonth() + 1));
     setSelectedDayKey(null);
-    setMonthOffset(Math.min(0, diff));
+    setMonthOffset(diff);
+    setBatchMode(false);
+    setSelectedTxIds([]);
     setBalanceBreakdownOpen(false);
     setMonthPickerOpen(false);
   };
@@ -300,6 +302,8 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     hapticLight();
     setMonthOffset(0);
     setSelectedDayKey(todayKey);
+    setBatchMode(false);
+    setSelectedTxIds([]);
     setMonthPickerOpen(false);
     setBalanceBreakdownOpen(false);
   };
@@ -570,6 +574,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                 onClick={() => {
                   hapticLight();
                   setMonthOffset((m) => m - 1);
+                  setSelectedTxIds([]);
                 }}
                 className="p-1 rounded-full cursor-pointer active:scale-90"
                 style={{ color: 'var(--text-secondary)' }}
@@ -598,6 +603,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                 onClick={() => {
                   hapticLight();
                   setMonthOffset((m) => Math.min(0, m + 1));
+                  setSelectedTxIds([]);
                 }}
                 disabled={monthOffset >= 0}
                 className="p-1 rounded-full cursor-pointer disabled:opacity-30 active:scale-90"
@@ -1484,8 +1490,12 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         dailyNotes={dailyNotes}
         schedules={schedules}
         currencySymbol={settings.currencySymbol}
+        primaryCurrency={primaryCurrency}
         dailyBudget={settings.dailyBudget}
-        onSelect={(dateKey) => setSelectedDayKey(dateKey)}
+        onSelect={(dateKey) => {
+          setSelectedDayKey(dateKey);
+          setSelectedTxIds([]);
+        }}
         onClose={() => setCalendarOpen(false)}
       />
 
@@ -1496,7 +1506,10 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           <div
             className="sheet-backdrop"
             style={{ zIndex: 92 }}
-            onClick={() => setMonthPickerOpen(false)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setMonthPickerOpen(false);
+            }}
           >
             <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
               <div
@@ -1584,7 +1597,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                             <button
                               key={m}
                               type="button"
-                              disabled={isFuture}
+                              disabled={isFuture && cnt === 0}
                               onClick={() => {
                                 hapticLight();
                                 jumpToMonthKey(mk);
@@ -1681,6 +1694,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         dailyNotes={dailyNotes}
         schedules={schedules}
         currencySymbol={settings.currencySymbol}
+        primaryCurrency={primaryCurrency}
         dailyBudget={settings.dailyBudget}
         onClose={() => setSmsSyncModalOpen(false)}
         onSyncSmsRange={onScanSmsRange}
@@ -1694,7 +1708,10 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           <div
             className="sheet-backdrop"
             style={{ zIndex: 91 }}
-            onClick={() => setBalanceBreakdownOpen(false)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setBalanceBreakdownOpen(false);
+            }}
           >
             <div
               className="sheet-panel"

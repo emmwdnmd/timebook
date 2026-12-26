@@ -62,7 +62,10 @@ export const SafeDeleteModal: React.FC<SafeDeleteModalProps> = ({
         backdropFilter: 'blur(6px)',
         WebkitBackdropFilter: 'blur(6px)',
       }}
-      onClick={onCancel}
+      onClick={(e) => {
+        e.stopPropagation();
+        onCancel();
+      }}
     >
       <div
         className="motion-panel w-full max-w-[332px] rounded-3xl p-5 space-y-4 shadow-2xl relative"

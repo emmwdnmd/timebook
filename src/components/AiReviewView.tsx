@@ -426,6 +426,7 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
         transactions={transactions}
         aiReviews={aiReviews}
         currencySymbol={settings.currencySymbol}
+        primaryCurrency={settings.primaryCurrency || 'CNY'}
         dailyBudget={settings.dailyBudget}
         onSelect={(k) => setSelectedDate(k)}
         onClose={() => setPickerOpen(false)}

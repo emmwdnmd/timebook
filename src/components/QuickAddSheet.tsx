@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Delete, ExternalLink, MessageSquareText, Plus, Trash2, X } from 'lucide-react';
 import { openSourceSmsNative } from '../services/nativeBridge';
 import {
@@ -158,7 +159,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setCurrencyPickerOpen(false);
   }, [open, editingTx]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const filteredCats = categories.filter((c) => c.type === type);
   const activeCat = categories.find((c) => c.id === categoryId) || filteredCats[0];
@@ -255,8 +256,15 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     onClose();
   };
 
-  return (
-    <div className="sheet-backdrop" onClick={onClose}>
+  return createPortal(
+    <div
+      className="sheet-backdrop"
+      style={{ zIndex: 86 }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div
         className="sheet-panel"
         style={{ height: '88vh', maxHeight: '88vh' }}
@@ -813,6 +821,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
           onClose();
         }}
       />
-    </div>
+    </div>,
+    document.body
   );
 };

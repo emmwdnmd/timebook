@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   ChevronDown,
@@ -1125,9 +1126,18 @@ const PetViewImpl: React.FC<PetViewProps> = ({
         )}
       </div>
 
-      {/* 独立 AI 聊天弹窗（点击 3D 舞台右上角「聊一聊」打开） */}
-      {chatModalOpen && (
-        <div className="sheet-backdrop" onClick={() => setChatModalOpen(false)}>
+      {/* 独立 AI 聊天弹窗（Portal 至 document.body，免受滚动容器 contain 限制） */}
+      {chatModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="sheet-backdrop"
+            style={{ zIndex: 85 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setChatModalOpen(false);
+            }}
+          >
           <div
             className="sheet-panel"
             style={{ maxHeight: '84vh' }}
@@ -1374,8 +1384,9 @@ const PetViewImpl: React.FC<PetViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       <SafeDeleteModal
         open={clearChatConfirmOpen}

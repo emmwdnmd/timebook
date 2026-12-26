@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
-import { DailyReviewNote, DiaryEntry, SavedAiReview, ScheduleItem, Transaction } from '../types/ledger';
+import { CurrencyCode, DailyReviewNote, DiaryEntry, SavedAiReview, ScheduleItem, Transaction } from '../types/ledger';
 import { formatDateKey } from '../services/reviewEngine';
+import { resolveTxCurrency } from '../services/currencyEngine';
 import { getHolidayInfo } from '../data/holidays';
 
 interface HolidayCalendarProps {
@@ -16,6 +17,8 @@ interface HolidayCalendarProps {
   diaryEntries?: Record<string, DiaryEntry>;
   schedules?: ScheduleItem[];
   currencySymbol: string;
+  /** 主货币代码：传入后日历收支金额仅汇总本国主货币，避免将外币面额与主货币直接相加 */
+  primaryCurrency?: CurrencyCode;
   dailyBudget?: number;
   compact?: boolean;
   resetSignal?: number;
@@ -49,6 +52,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
   diaryEntries = {},
   schedules = [],
   currencySymbol,
+  primaryCurrency,
   dailyBudget = 0,
   compact = false,
   resetSignal = 0,
@@ -78,14 +82,17 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
       const k = formatDateKey(tx.timestamp);
       if (!k.startsWith(monthKey)) return;
       const cur = map.get(k) || { expense: 0, income: 0, count: 0 };
-      if (tx.type === 'expense') {
-        cur.expense += tx.amount;
-        exp += tx.amount;
-      } else {
-        cur.income += tx.amount;
-        inc += tx.amount;
-      }
       cur.count += 1;
+      // 与资产卡口径保持严格一致：外币账单仅保留当天记账标记点，不把外币面额与本国主货币直接混加
+      if (!primaryCurrency || resolveTxCurrency(tx, primaryCurrency) === primaryCurrency) {
+        if (tx.type === 'expense') {
+          cur.expense += tx.amount;
+          exp += tx.amount;
+        } else {
+          cur.income += tx.amount;
+          inc += tx.amount;
+        }
+      }
       map.set(k, cur);
     });
 
@@ -95,7 +102,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
       monthIncome: inc,
       monthNet: inc - exp,
     };
-  }, [transactions, monthKey]);
+  }, [transactions, monthKey, primaryCurrency]);
 
   // 弹窗模式(compact)固定 42 格防底部弹出高度跳动；主页面按当月实际周数（5行/6行）紧致排布，彻底消除底部大块空白！
   const cells = useMemo(() => {

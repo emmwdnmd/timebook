@@ -231,7 +231,14 @@ export const CustomThemeEditorModal: React.FC<CustomThemeEditorModalProps> = ({
   };
 
   return createPortal(
-    <div className="sheet-backdrop" style={{ zIndex: 86 }} onClick={onClose}>
+    <div
+      className="sheet-backdrop"
+      style={{ zIndex: 112 }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div
         className="sheet-panel"
         style={{ height: '90vh', maxHeight: '90vh' }}
@@ -612,7 +619,14 @@ export const CustomThemeLibraryModal: React.FC<CustomThemeLibraryModalProps> = (
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="sheet-backdrop" style={{ zIndex: 82 }} onClick={onClose}>
+    <div
+      className="sheet-backdrop"
+      style={{ zIndex: 82 }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div
         className="sheet-panel"
         style={{ height: '85vh', maxHeight: '85vh' }}

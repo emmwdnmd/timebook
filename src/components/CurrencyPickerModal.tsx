@@ -76,7 +76,14 @@ export const CurrencyPickerModal: React.FC<CurrencyPickerModalProps> = ({
       : 'var(--text-muted)';
 
   return createPortal(
-    <div className="sheet-backdrop" style={{ zIndex: 96 }} onClick={onClose}>
+    <div
+      className="sheet-backdrop"
+      style={{ zIndex: 115 }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div
         className="sheet-panel"
         style={{ height: '82vh', maxHeight: '82vh' }}

@@ -1336,7 +1336,10 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
         <div
           className="fixed inset-0 z-[94] flex items-end justify-center p-3"
           style={{ background: 'rgba(20, 14, 10, 0.56)' }}
-          onClick={() => setChapterEditorOpen(false)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setChapterEditorOpen(false);
+          }}
         >
           <div
             className="w-full max-w-[440px] max-h-[82vh] rounded-[26px] flex flex-col overflow-hidden shadow-2xl"

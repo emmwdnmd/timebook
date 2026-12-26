@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Copy,
@@ -386,8 +387,15 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
     }
   };
 
-  return (
-    <div className="sheet-backdrop" onClick={onClose}>
+  return createPortal(
+    <div
+      className="sheet-backdrop"
+      style={{ zIndex: 85 }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div
         className="sheet-panel"
         style={{ height: '86vh', maxHeight: '86vh' }}
@@ -994,6 +1002,7 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
           setPendingDeleteBook(null);
         }}
       />
-    </div>
+    </div>,
+    document.body
   );
 };
