@@ -12,6 +12,7 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 
 import androidx.core.app.NotificationCompat;
 
@@ -272,9 +273,26 @@ public class ScheduleAlarmReceiver extends BroadcastReceiver {
             builder.setDefaults(NotificationCompat.DEFAULT_ALL);
         }
 
+        PowerManager.WakeLock wl = null;
+        if (isAlarm) {
+            try {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TimeBook:ScheduleAlarm");
+                    wl.setReferenceCounted(false);
+                    wl.acquire(3500L);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
         try {
             nm.notify(stableReqCode(id), builder.build());
         } catch (SecurityException ignored) {
+        } finally {
+            if (wl != null && wl.isHeld()) {
+                try { wl.release(); } catch (Exception ignored) {}
+            }
         }
     }
 

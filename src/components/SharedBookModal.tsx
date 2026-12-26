@@ -42,6 +42,7 @@ import {
   startNativeLanServer,
   stopNativeLanServer,
 } from '../services/nativeBridge';
+import { SafeDeleteModal } from './SafeDeleteModal';
 
 interface SharedBookModalProps {
   open: boolean;
@@ -97,6 +98,7 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
   const [discovering, setDiscovering] = useState(false);
   const [peers, setPeers] = useState<LanPeerDevice[]>([]);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [pendingDeleteBook, setPendingDeleteBook] = useState<LedgerBook | null>(null);
 
   const activeBook = books.find((b) => b.id === activeBookId) || books[0];
   const todayKey = formatDateKey(Date.now());
@@ -414,9 +416,19 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
           </div>
 
           <div
-            className="grid grid-cols-3 p-1 rounded-2xl text-xs font-semibold"
+            className="relative grid grid-cols-3 p-1 rounded-2xl text-xs font-semibold"
             style={{ background: 'var(--bg-input)' }}
           >
+            <div
+              className="seg-indicator absolute top-1 bottom-1 left-1 rounded-xl pointer-events-none"
+              style={{
+                width: 'calc((100% - 8px) / 3)',
+                transform: `translateX(${
+                  panelTab === 'books' ? 0 : panelTab === 'sync' ? 100 : 200
+                }%)`,
+                background: 'var(--neon-primary)',
+              }}
+            />
             {(
               [
                 { id: 'books', label: '我的账本' },
@@ -428,9 +440,8 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setPanelTab(t.id)}
-                className="py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap"
+                className="relative z-10 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
                 style={{
-                  background: panelTab === t.id ? 'var(--neon-primary)' : 'transparent',
                   color: panelTab === t.id ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
                 }}
               >
@@ -527,7 +538,7 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDeleteBook(book.id);
+                            setPendingDeleteBook(book);
                           }}
                           className="p-2 rounded-xl cursor-pointer shrink-0"
                           style={{ color: 'var(--neon-expense)' }}
@@ -587,7 +598,7 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
 
               {showCreateForm && (
                 <div
-                  className="p-3.5 rounded-2xl space-y-3"
+                  className="motion-expand p-3.5 rounded-2xl space-y-3"
                   style={{ background: 'var(--bg-input)', border: '1px solid var(--border-strong)' }}
                 >
                   <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -650,7 +661,7 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
 
           {/* ====== TAB 2：同局域网一键双向同步 ====== */}
           {panelTab === 'sync' && (
-            <div className="space-y-3.5">
+            <div key="tab_sync" className="motion-panel space-y-3.5">
               {!activeBook?.isShared ? (
                 <div
                   className="p-5 rounded-2xl text-center space-y-2"
@@ -810,7 +821,7 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
 
           {/* ====== TAB 3：管理员邀请 & 受邀成员加入 ====== */}
           {panelTab === 'invite' && (
-            <div className="space-y-4">
+            <div key="tab_invite" className="motion-panel space-y-4">
               {/* 区域 A：我是主管理员 -> 邀请家人/伴侣 */}
               {activeBook?.isShared && activeBook.role === 'admin' ? (
                 <div
@@ -964,6 +975,25 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
           )}
         </div>
       </div>
+
+      <SafeDeleteModal
+        open={Boolean(pendingDeleteBook)}
+        title="确定要移除这个多人账本分组吗？"
+        targetSummary={
+          pendingDeleteBook
+            ? `「${pendingDeleteBook.name}」（${pendingDeleteBook.role === 'admin' ? '主管理员' : '受邀成员'} · ${pendingDeleteBook.members.length} 人）`
+            : undefined
+        }
+        description="移除后本机将不再展示该多人分组账本，请确认是否已同步或备份所需账单。"
+        confirmLabel="确认移除"
+        onCancel={() => setPendingDeleteBook(null)}
+        onConfirm={() => {
+          if (pendingDeleteBook) {
+            onDeleteBook(pendingDeleteBook.id);
+          }
+          setPendingDeleteBook(null);
+        }}
+      />
     </div>
   );
 };

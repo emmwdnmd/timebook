@@ -16,6 +16,7 @@ import {
   AppSettings,
   Category,
   DailyReviewNote,
+  DiaryEntry,
   LedgerBackupData,
   LedgerBook,
   MerchantMapping,
@@ -39,6 +40,7 @@ export interface LedgerState {
   categories: Category[];
   accounts: Account[];
   dailyNotes: Record<string, DailyReviewNote>;
+  diaryEntries: Record<string, DiaryEntry>;
   schedules: ScheduleItem[];
   aiReviews: Record<string, SavedAiReview>;
   aiConfig: AiConfig;
@@ -57,6 +59,7 @@ export function createInitialState(): LedgerState {
     categories: DEFAULT_CATEGORIES,
     accounts: DEFAULT_ACCOUNTS,
     dailyNotes: {},
+    diaryEntries: {},
     schedules: [],
     aiReviews: {},
     aiConfig: DEFAULT_AI_CONFIG,
@@ -314,6 +317,8 @@ function mergeWithDefaults(partial: Partial<LedgerState> | null): LedgerState {
     categories: mergeListById(partial.categories, base.categories),
     accounts: mergeListById(partial.accounts, base.accounts),
     dailyNotes: partial.dailyNotes && typeof partial.dailyNotes === 'object' ? partial.dailyNotes : {},
+    diaryEntries:
+      partial.diaryEntries && typeof partial.diaryEntries === 'object' ? partial.diaryEntries : {},
     schedules: Array.isArray(partial.schedules) ? partial.schedules : [],
     aiReviews: partial.aiReviews && typeof partial.aiReviews === 'object' ? partial.aiReviews : {},
     aiConfig: {
@@ -392,12 +397,7 @@ export async function loadLedgerState(): Promise<LedgerState> {
 }
 
 export async function saveLedgerState(state: LedgerState): Promise<void> {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore quota error
-  }
-
+  // 优先落盘到支持数百 MB 的 IndexedDB（完整无损保存手绘日记含本地照片）
   const db = await openDB();
   if (db) {
     await new Promise<void>((resolve) => {
@@ -411,6 +411,24 @@ export async function saveLedgerState(state: LedgerState): Promise<void> {
       }
     });
   }
+
+  // localStorage 同步镜像：若因多张高分日记照片超出 5MB 配额，自动降级剥离照片 Base64 保持账单/文字镜像新鲜
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    try {
+      const liteDiaryEntries: LedgerState['diaryEntries'] = {};
+      Object.entries(state.diaryEntries || {}).forEach(([k, entry]) => {
+        liteDiaryEntries[k] = { ...entry, images: [] };
+      });
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ ...state, diaryEntries: liteDiaryEntries })
+      );
+    } catch {
+      // ignore quota error
+    }
+  }
 }
 
 export function buildBackupPayload(state: LedgerState): LedgerBackupData {
@@ -422,6 +440,7 @@ export function buildBackupPayload(state: LedgerState): LedgerBackupData {
     categories: state.categories,
     accounts: state.accounts,
     dailyNotes: state.dailyNotes,
+    diaryEntries: state.diaryEntries,
     schedules: state.schedules,
     aiReviews: state.aiReviews,
     aiConfig: state.aiConfig,

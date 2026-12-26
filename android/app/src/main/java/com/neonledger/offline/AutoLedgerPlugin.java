@@ -2,16 +2,37 @@ package com.neonledger.offline;
 
 import android.Manifest;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.pdf.PdfDocument;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
+import android.print.pdf.PrintedPdfDocument;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.text.TextUtils;
+import android.util.Base64;
 
 import androidx.annotation.NonNull;
 import androidx.biometric.BiometricManager;
@@ -33,13 +54,17 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -99,10 +124,17 @@ public class AutoLedgerPlugin extends Plugin {
     public void load() {
         super.load();
         lanSyncServer = new LanSyncServer(getContext());
+        // 原生有新截屏审核入账 / 银行短信 / 通知入队时，实时通知前端拉取刷新（前台零延迟可见！）
+        AutoEventStore.setOnEventEnqueuedListener(() -> {
+            JSObject payload = new JSObject();
+            payload.put("timestamp", System.currentTimeMillis());
+            notifyListeners("nativeEventEnqueued", payload);
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
+        AutoEventStore.setOnEventEnqueuedListener(null);
         if (lanSyncServer != null) {
             lanSyncServer.stop();
         }
@@ -116,9 +148,13 @@ public class AutoLedgerPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("notificationListenerEnabled", isNotificationListenerEnabled(ctx));
         ret.put("smsPermissionGranted", hasSmsPermission(ctx));
-        ret.put("mediaImagesPermissionGranted", FloatingCaptureService.hasMediaImagesPermission(ctx));
+        ret.put("mediaImagesPermissionGranted", FloatingCaptureService.hasFullMediaImagesPermission(ctx));
+        ret.put("mediaImagesPartialOnly", FloatingCaptureService.isPartialMediaImagesOnly(ctx));
         ret.put("ignoringBatteryOptimizations", isIgnoringBatteryOptimizations(ctx));
         ret.put("overlayPermissionGranted", Settings.canDrawOverlays(ctx));
+        ret.put("deviceManufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+        ret.put("deviceBrand", Build.BRAND != null ? Build.BRAND : "");
+        ret.put("sdkInt", Build.VERSION.SDK_INT);
         call.resolve(ret);
     }
 
@@ -192,7 +228,7 @@ public class AutoLedgerPlugin extends Plugin {
 
     @PluginMethod
     public void requestMediaImagesPermission(PluginCall call) {
-        if (FloatingCaptureService.hasMediaImagesPermission(getContext())) {
+        if (FloatingCaptureService.hasFullMediaImagesPermission(getContext())) {
             JSObject ret = new JSObject();
             ret.put("granted", true);
             call.resolve(ret);
@@ -207,8 +243,8 @@ public class AutoLedgerPlugin extends Plugin {
     @PermissionCallback
     private void mediaImagesPermissionCallback(PluginCall call) {
         JSObject ret = new JSObject();
-        boolean granted = FloatingCaptureService.hasMediaImagesPermission(getContext());
-        if (granted) {
+        boolean granted = FloatingCaptureService.hasFullMediaImagesPermission(getContext());
+        if (FloatingCaptureService.hasMediaImagesPermission(getContext())) {
             FloatingCaptureService.syncServiceState(getContext());
         }
         ret.put("granted", granted);
@@ -594,6 +630,26 @@ public class AutoLedgerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getCaptureDiagnostics(PluginCall call) {
+        Context ctx = getContext();
+        FloatingCaptureService svc = FloatingCaptureService.instance;
+        JSObject ret = new JSObject();
+        ret.put("serviceRunning", svc != null);
+        ret.put("watchedDirsCount", svc != null ? svc.getWatchedDirCount() : 0);
+        ret.put("mediaObserverActive", svc != null && svc.isMediaObserverActive());
+        ret.put("screenshotWatchEnabled", AutoEventStore.isScreenshotWatchEnabled(ctx));
+        ret.put("hasMediaPermission", FloatingCaptureService.hasMediaImagesPermission(ctx));
+        ret.put("hasOverlayPermission", Settings.canDrawOverlays(ctx));
+        JSONArray logs = AutoEventStore.getCaptureLogs(ctx);
+        JSArray outLogs = new JSArray();
+        for (int i = 0; i < logs.length(); i++) {
+            outLogs.put(logs.optString(i, ""));
+        }
+        ret.put("logs", outLogs);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void startLanServer(PluginCall call) {
         final String mode = call.getString("mode", "sync");
         final String deviceName = call.getString("deviceName", "Member");
@@ -778,6 +834,232 @@ public class AutoLedgerPlugin extends Plugin {
                     ret.put("error", "调起指纹失败：" + e.getMessage());
                     call.resolve(ret);
                 }
+            }
+        });
+    }
+
+    /**
+     * 原生 HTTPS GET（用于检查 GitHub Releases 更新等，绕过 WebView CORS）
+     */
+    @PluginMethod
+    public void httpGetText(PluginCall call) {
+        final String targetUrl = call.getString("url", "");
+        final int timeoutMs = call.getInt("timeoutMs", 15000);
+        if (TextUtils.isEmpty(targetUrl)) {
+            call.reject("URL 不能为空");
+            return;
+        }
+        networkExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(targetUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(timeoutMs);
+                conn.setReadTimeout(timeoutMs);
+                conn.setRequestProperty("Accept", "application/vnd.github+json, application/json");
+                conn.setRequestProperty("User-Agent", "TimeBook-Android/5.21");
+                int code = conn.getResponseCode();
+                InputStream stream = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                StringBuilder sb = new StringBuilder();
+                if (stream != null) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            sb.append(line).append('\n');
+                        }
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("status", code);
+                ret.put("body", sb.toString());
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("网络请求失败：" + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    /**
+     * 将手绘日记高清画报保存到手机相册（Pictures/TimeBook/）
+     */
+    @PluginMethod
+    public void saveImageToGallery(PluginCall call) {
+        final String base64Raw = call.getString("base64Data", "");
+        final String fileName = call.getString("fileName", "timebook_diary_" + System.currentTimeMillis() + ".png");
+        if (TextUtils.isEmpty(base64Raw)) {
+            call.reject("图片数据为空");
+            return;
+        }
+        networkExecutor.execute(() -> {
+            try {
+                String cleanB64 = base64Raw;
+                int comma = cleanB64.indexOf(',');
+                if (comma >= 0) cleanB64 = cleanB64.substring(comma + 1);
+                byte[] bytes = Base64.decode(cleanB64, Base64.DEFAULT);
+                boolean isJpg = fileName.toLowerCase().endsWith(".jpg") || fileName.toLowerCase().endsWith(".jpeg");
+                String mime = isJpg ? "image/jpeg" : "image/png";
+
+                Context ctx = getContext();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, mime);
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/TimeBook");
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                    Uri uri = ctx.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) {
+                        call.reject("创建相册文件失败");
+                        return;
+                    }
+                    try (OutputStream os = ctx.getContentResolver().openOutputStream(uri)) {
+                        if (os == null) throw new Exception("无法写入相册输出流");
+                        os.write(bytes);
+                        os.flush();
+                    }
+                    values.clear();
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    ctx.getContentResolver().update(uri, values, null, null);
+                } else {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "TimeBook");
+                    if (!dir.exists()) dir.mkdirs();
+                    File outFile = new File(dir, fileName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    Intent scan = new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, Uri.fromFile(outFile));
+                    ctx.sendBroadcast(scan);
+                }
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("path", "Pictures/TimeBook/" + fileName);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("保存相册失败：" + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * 调起 Android 原生系统彩色打印/导出 PDF 服务（支持单页或整本多页绘本彩印）
+     */
+    @PluginMethod
+    public void printDiaryImages(PluginCall call) {
+        final JSArray arr = call.getArray("imagesBase64");
+        final String jobName = call.getString("jobName", "时光记本·手绘日记");
+        if (arr == null || arr.length() == 0) {
+            call.reject("没有可打印的日记页");
+            return;
+        }
+        final List<String> b64Pages = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            String item = arr.optString(i, "");
+            if (!TextUtils.isEmpty(item)) b64Pages.add(item);
+        }
+        if (b64Pages.isEmpty()) {
+            call.reject("图片页面为空");
+            return;
+        }
+
+        if (getActivity() == null) {
+            call.reject("当前页面无法调起系统打印");
+            return;
+        }
+
+        getActivity().runOnUiThread(() -> {
+            try {
+                PrintManager pm = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
+                if (pm == null) {
+                    call.reject("当前设备未开启系统打印服务");
+                    return;
+                }
+                PrintAttributes attrs = new PrintAttributes.Builder()
+                        .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                        .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                        .build();
+
+                PrintDocumentAdapter adapter = new PrintDocumentAdapter() {
+                    private PrintAttributes currentAttrs;
+
+                    @Override
+                    public void onLayout(
+                            PrintAttributes oldAttributes,
+                            PrintAttributes newAttributes,
+                            CancellationSignal cancellationSignal,
+                            LayoutResultCallback callback,
+                            Bundle extras
+                    ) {
+                        this.currentAttrs = newAttributes;
+                        if (cancellationSignal.isCanceled()) {
+                            callback.onLayoutCancelled();
+                            return;
+                        }
+                        PrintDocumentInfo info = new PrintDocumentInfo.Builder(jobName + ".pdf")
+                                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                                .setPageCount(b64Pages.size())
+                                .build();
+                        callback.onLayoutFinished(info, true);
+                    }
+
+                    @Override
+                    public void onWrite(
+                            PageRange[] pages,
+                            ParcelFileDescriptor destination,
+                            CancellationSignal cancellationSignal,
+                            WriteResultCallback callback
+                    ) {
+                        PrintedPdfDocument pdf = new PrintedPdfDocument(getActivity(), currentAttrs);
+                        try {
+                            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                            for (int i = 0; i < b64Pages.size(); i++) {
+                                if (cancellationSignal.isCanceled()) {
+                                    callback.onWriteCancelled();
+                                    return;
+                                }
+                                String raw = b64Pages.get(i);
+                                int comma = raw.indexOf(',');
+                                if (comma >= 0) raw = raw.substring(comma + 1);
+                                byte[] bytes = Base64.decode(raw, Base64.DEFAULT);
+                                Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                                if (bmp == null) continue;
+
+                                PdfDocument.Page page = pdf.startPage(i);
+                                Canvas canvas = page.getCanvas();
+                                canvas.drawColor(Color.WHITE);
+                                int cw = canvas.getWidth();
+                                int ch = canvas.getHeight();
+                                float scale = Math.min((float) cw / bmp.getWidth(), (float) ch / bmp.getHeight());
+                                int dw = Math.round(bmp.getWidth() * scale);
+                                int dh = Math.round(bmp.getHeight() * scale);
+                                int left = (cw - dw) / 2;
+                                int top = (ch - dh) / 2;
+                                Rect dst = new Rect(left, top, left + dw, top + dh);
+                                canvas.drawBitmap(bmp, null, dst, paint);
+                                pdf.finishPage(page);
+                                bmp.recycle();
+                            }
+                            try (FileOutputStream fos = new FileOutputStream(destination.getFileDescriptor())) {
+                                pdf.writeTo(fos);
+                            }
+                            callback.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES});
+                        } catch (Exception e) {
+                            callback.onWriteFailed(e.getMessage());
+                        } finally {
+                            pdf.close();
+                        }
+                    }
+                };
+
+                pm.print(jobName, adapter, attrs);
+                JSObject ret = new JSObject();
+                ret.put("started", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("调起彩印服务失败：" + e.getMessage());
             }
         });
     }

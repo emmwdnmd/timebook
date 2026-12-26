@@ -25,9 +25,57 @@ public final class AutoEventStore {
     private static final String KEY_EXPENSE_CATS = "expense_categories_json";
     private static final String KEY_INCOME_CATS = "income_categories_json";
     private static final String KEY_CAT_FREQ = "overlay_cat_freq_json";
+    private static final String KEY_CAPTURE_LOGS = "capture_diag_logs_json";
     private static final int MAX_EVENTS = 300;
+    private static final int MAX_DIAG_LOGS = 8;
+
+    private static volatile Runnable onEventEnqueuedListener;
 
     private AutoEventStore() {}
+
+    public static void setOnEventEnqueuedListener(Runnable listener) {
+        onEventEnqueuedListener = listener;
+    }
+
+    private static void notifyEnqueued() {
+        Runnable l = onEventEnqueuedListener;
+        if (l != null) {
+            try {
+                l.run();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public static synchronized void appendCaptureLog(Context context, String message) {
+        if (context == null || message == null || message.trim().isEmpty()) return;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            JSONArray arr = new JSONArray(prefs.getString(KEY_CAPTURE_LOGS, "[]"));
+            java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA);
+            String stamp = sdf.format(new java.util.Date());
+            arr.put("[" + stamp + "] " + message.trim());
+            JSONArray trimmed = arr;
+            if (arr.length() > MAX_DIAG_LOGS) {
+                trimmed = new JSONArray();
+                for (int i = arr.length() - MAX_DIAG_LOGS; i < arr.length(); i++) {
+                    trimmed.put(arr.get(i));
+                }
+            }
+            prefs.edit().putString(KEY_CAPTURE_LOGS, trimmed.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static synchronized JSONArray getCaptureLogs(Context context) {
+        if (context == null) return new JSONArray();
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            return new JSONArray(prefs.getString(KEY_CAPTURE_LOGS, "[]"));
+        } catch (Exception ignored) {
+            return new JSONArray();
+        }
+    }
 
     public static synchronized void enqueue(
             Context context,
@@ -64,6 +112,7 @@ public final class AutoEventStore {
             arr.put(obj);
 
             saveTrimmed(prefs, KEY_EVENTS, arr);
+            notifyEnqueued();
         } catch (Exception ignored) {
         }
     }
@@ -104,6 +153,7 @@ public final class AutoEventStore {
             }
             arr.put(obj);
             saveTrimmed(prefs, KEY_EVENTS, arr);
+            notifyEnqueued();
         } catch (Exception ignored) {
         }
     }

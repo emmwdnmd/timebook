@@ -55,6 +55,7 @@ public final class ScreenshotOcrEngine {
         public String channelHint = "";
         public String rawText = "";
         public String engineLabel = "离线 OCR 智能识别";
+        public String errorDetail = "";
     }
 
     private static class OcrSegment {
@@ -66,16 +67,35 @@ public final class ScreenshotOcrEngine {
         int height;
     }
 
+    private static class VisualLine {
+        String text;
+        int maxHeight;
+    }
+
     private static volatile TextRecognizer chineseRecognizer;
 
+    // 强交易/账单复合词（彻底移除会出现在手机桌面图标名或天气/文件夹里的孤立泛词，如“消费/微信/支付宝/美团/京东/抖音/红包”）
     private static final Pattern PAYMENT_CONTEXT_HINT = Pattern.compile(
-            "支付成功|付款成功|向你付款|已付款|已支付|收款成功|微信支付|支付宝|云闪付|抖音支付|美团支付|京东支付|" +
-            "账单详情|账单管理|账单分类|交易单号|商户单号|订单号|订单编号|当前状态|支付时间|交易时间|成交时间|下单时间|" +
-            "收款方|收款方全称|商户全称|付款方式|支付方式|扣款方式|交易对象|对方账户|" +
-            "商品说明|实付款|实付金额|实付|订单金额|商品总额|消费金额|应付金额|需付|总计|合计|共支付|已付|出账|入账|" +
-            "零钱通|零钱|花呗|借呗|余额宝|白条|月付|储蓄卡|信用卡|充值成功|已存入零钱|收到转账|转账成功|扫一扫付款|" +
-            "退款成功|退款到账|美团订单|外卖订单|缴费成功|计入收支|乘车码|乘车时间|停车费|加油|话费充值|电费|水费|燃气费|" +
-            "拼多多|淘宝|天猫|饿了么|滴滴出行|高德打车|12306"
+            "支付成功|付款成功|向你付款|已付款|已支付|收款成功|微信支付|微信红包|微信转账|支付宝账单|支付宝转账|云闪付|抖音支付|美团支付|京东支付|" +
+            "账单详情|账单管理|账单分类|全部账单|账单服务|交易单号|商户单号|订单号|订单编号|当前状态|支付时间|交易时间|成交时间|下单时间|创建时间|" +
+            "收款方|收款方全称|商户全称|付款方式|支付方式|扣款方式|交易对象|对方账户|交易成功|往来记录|流水证明|对此订单有疑问|" +
+            "商品说明|实付款|实付金额|实付|订单金额|商品总额|消费金额|应付金额|需付|总计|合计|共支付|已付|出账|入账|买单成功|" +
+            "零钱通|零钱明细|花呗|借呗|余额宝|白条|月付|储蓄卡|信用卡|充值成功|已存入零钱|收到转账|转账成功|扫一扫付款|" +
+            "退款成功|退款到账|美团订单|外卖订单|缴费成功|计入收支|乘车码|乘车时间|停车费|加油站|话费充值|电费|水费|燃气费|" +
+            "拼多多订单|淘宝订单|天猫订单|饿了么订单|滴滴出行|高德打车|铁路12306|财付通"
+    );
+
+    // 桌面天气插件 / 桌面系统界面特征：出现这些词且没有强账单结构词时，100% 一票否决忽略！
+    private static final Pattern WEATHER_WIDGET_HINT = Pattern.compile(
+            "空气优|空气良|空气质量|多云|晴转|阴转|小雨|中雨|大雨|阵雨|雷阵雨|小雪|紫外线|℃|°C|温度|湿度"
+    );
+
+    private static final Pattern STRONG_BILL_ANCHOR = Pattern.compile(
+            "支付成功|付款成功|交易成功|账单详情|账单管理|账单分类|交易单号|商户单号|订单编号|订单号|实付款|实付金额|应付金额|商品说明|收款方|付款方式|支付方式|当前状态|计入收支|财付通|微信红包|微信支付|退款成功|退款到账"
+    );
+
+    private static final Pattern LAUNCHER_ICON_HINT = Pattern.compile(
+            "使用技巧|智慧生活|闹钟时钟|原子笔记|免费电子书|Play\\s*商店|应用商店|未成年人模式|相册|主题|扫描|设置|天气|搜索|vivo\\s*官网|浏览器"
     );
 
     private static final Pattern INCOME_HINT = Pattern.compile(
@@ -83,13 +103,16 @@ public final class ScreenshotOcrEngine {
     );
 
     private static final Pattern MONEY_SIGNED_OR_SYMBOL = Pattern.compile(
-            "(?:[¥￥]|RMB|CNY|\\s[-+]\\s*)\\s*(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)"
+            "(?:[¥￥]|RMB|CNY|(?:^|\\s)[-+])\\s*(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)"
     );
     private static final Pattern MONEY_DECIMAL_LINE = Pattern.compile(
-            "^\\s*[-+¥￥]?\\s*(\\d+(?:,\\d{3})*\\.\\d{2})\\s*元?\\s*$"
+            "^\\s*[-+¥￥]?\\s*(\\d+(?:,\\d{3})*\\.\\d{1,2})\\s*元?\\s*$"
+    );
+    private static final Pattern MONEY_SIGNED_INT_LINE = Pattern.compile(
+            "^\\s*(?:[-+]|[¥￥])\\s*(\\d+(?:,\\d{3})*)\\s*元?\\s*$"
     );
     private static final Pattern MONEY_YUAN = Pattern.compile(
-            "(?:实付|合计|金额|消费|付款|支出|收款|支付|充值|总额)[^\\d\\n]{0,8}(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*元?"
+            "(?:实付金额|实付款|实付|订单金额|商品总额|消费金额|应付金额|需付|总计|合计|共支付|付款金额|充值金额|支出|收入|收款|消费|充值|金额|付款|支付(?!时间|方式|成功|安全|宝))[^\\d\\n]{0,6}(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)(?!\\s*[年月日时分秒:\\-/])\\s*元?"
     );
     private static final Pattern MONEY_GENERIC_YUAN = Pattern.compile(
             "(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*元"
@@ -100,7 +123,7 @@ public final class ScreenshotOcrEngine {
     );
 
     private static final Pattern COMPANY_SUFFIX = Pattern.compile(
-            "(?:[（(][^）)]{1,12}[）)])?(?:餐饮管理|商业管理|信息技术|电子商务|网络科技|科技发展|贸易|商贸|投资|企业管理|供应链|物流|食品|百货|超市|运营)?(?:集团)?(?:股份)?(?:有限|责任)?公司(?:运营分公司|分公司|营业部|分店|门店)?$"
+            "(?:[（(][^）)]{1,12}[）)])?(?:餐饮管理|商业管理|信息技术|数字服务技术|电子商务|网络科技|科技发展|贸易|商贸|投资|企业管理|供应链|物流|食品|百货|超市|运营)?(?:集团)?(?:股份)?(?:有限|责任)?公司(?:运营分公司|分公司|营业部|分店|门店)?$"
     );
 
     private ScreenshotOcrEngine() {}
@@ -116,11 +139,12 @@ public final class ScreenshotOcrEngine {
 
     /**
      * 后台提前预热 ML Kit 中文 OCR 模型，彻底消除首次三指截屏 800~1500ms 的冷启动延迟
+     * 注意：ML Kit InputImage.fromBitmap 强制要求 ARGB_8888 格式！
      */
     public static void warmUp() {
         Bitmap tiny = null;
         try {
-            tiny = Bitmap.createBitmap(64, 64, Bitmap.Config.RGB_565);
+            tiny = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
             InputImage image = InputImage.fromBitmap(tiny, 0);
             Tasks.await(getRecognizer().process(image), 8, TimeUnit.SECONDS);
         } catch (Exception ignored) {
@@ -153,7 +177,7 @@ public final class ScreenshotOcrEngine {
 
             BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
             decodeOpts.inSampleSize = inSample;
-            decodeOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+            decodeOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeFile(path, decodeOpts);
         } catch (Exception e) {
             return null;
@@ -185,7 +209,7 @@ public final class ScreenshotOcrEngine {
 
             BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
             decodeOpts.inSampleSize = inSample;
-            decodeOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+            decodeOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             try (InputStream is2 = ctx.getContentResolver().openInputStream(uri)) {
                 if (is2 == null) return null;
                 return BitmapFactory.decodeStream(is2, null, decodeOpts);
@@ -196,9 +220,10 @@ public final class ScreenshotOcrEngine {
     }
 
     /**
-     * 按视觉坐标 (Y 聚合 + X 从左到右) 重建行，彻底解决支付宝/微信账单左右两列字段错位问题！
+     * 按视觉坐标 (Y 聚合 + X 从左到右) 重建行并保留每行最大字号高度，
+     * 既解决左右两列错位，又让大号主金额（如微信 -4.00）在权重上绝对优先！
      */
-    private static List<String> buildVisualLines(Text visionText) {
+    private static List<VisualLine> buildVisualLinesWithHeight(Text visionText) {
         List<OcrSegment> segs = new ArrayList<>();
         for (Text.TextBlock block : visionText.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
@@ -227,11 +252,16 @@ public final class ScreenshotOcrEngine {
         List<List<OcrSegment>> rows = new ArrayList<>();
         for (OcrSegment seg : segs) {
             boolean placed = false;
-            for (int i = rows.size() - 1; i >= Math.max(0, rows.size() - 3); i--) {
+            for (int i = rows.size() - 1; i >= Math.max(0, rows.size() - 4); i--) {
                 List<OcrSegment> row = rows.get(i);
                 OcrSegment anchor = row.get(0);
-                int tol = Math.max(16, (int) (Math.max(anchor.height, seg.height) * 0.7));
-                if (Math.abs(anchor.centerY - seg.centerY) <= tol) {
+                int maxH = Math.max(anchor.height, seg.height);
+                int centerTol = Math.max(18, (int) (maxH * 0.72));
+                int bottomTol = Math.max(14, (int) (maxH * 0.36));
+                boolean sameCenter = Math.abs(anchor.centerY - seg.centerY) <= centerTol;
+                boolean sameBaseline = Math.abs(anchor.bottom - seg.bottom) <= bottomTol
+                        && seg.top <= anchor.bottom + 8 && anchor.top <= seg.bottom + 8;
+                if (sameCenter || sameBaseline) {
                     row.add(seg);
                     placed = true;
                     break;
@@ -244,17 +274,42 @@ public final class ScreenshotOcrEngine {
             }
         }
 
-        List<String> merged = new ArrayList<>();
+        List<VisualLine> merged = new ArrayList<>();
         for (List<OcrSegment> row : rows) {
             Collections.sort(row, (a, b) -> Integer.compare(a.left, b.left));
             StringBuilder sb = new StringBuilder();
+            int maxH = 0;
             for (int i = 0; i < row.size(); i++) {
                 if (i > 0) sb.append(' ');
                 sb.append(row.get(i).text);
+                if (row.get(i).height > maxH) maxH = row.get(i).height;
             }
-            merged.add(sb.toString().trim());
+            VisualLine vl = new VisualLine();
+            vl.text = normalizeOcrLine(sb.toString().trim());
+            vl.maxHeight = maxH;
+            merged.add(vl);
         }
         return merged;
+    }
+
+    /**
+     * 规范化 OCR 行文本：修复全角符号、微信大粗负号被误识成汉字“一”（如 "一4.00" -> "-4.00"）、以及数字间误插空格
+     */
+    private static String normalizeOcrLine(String line) {
+        if (line == null || line.isEmpty()) return "";
+        String s = line
+                .replace('－', '-')
+                .replace('—', '-')
+                .replace('–', '-')
+                .replace('﹣', '-')
+                .replace('＋', '+')
+                .replace('￥', '¥');
+        // 修复微信大号黑色粗负号被 ML Kit 中文模型识成汉字 "一" 或 "="（如 "一4.00" -> "-4.00"）
+        s = s.replaceAll("^\\s*[一=]\\s*([¥]?\\s*\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*元?\\s*$", "-$1");
+        // 修复 "¥ 28 . 50" / "- 12 . 00" 这类因大字拆分产生的空格
+        s = s.replaceAll("(\\d)\\s*[.。]\\s*(\\d{1,2})\\b", "$1.$2");
+        s = s.replaceAll("([¥+\\-])\\s+(\\d)", "$1$2");
+        return s;
     }
 
     /**
@@ -272,40 +327,83 @@ public final class ScreenshotOcrEngine {
             boolean strictBillFilter
     ) {
         Bitmap bmp = preloadedBmp;
+        Bitmap argbCopy = null;
         boolean shouldRecycle = (preloadedBmp == null);
         try {
             if (bmp == null) {
-                // 960px + RGB_565 像素量仅为原 1600px 的 36%，对手机账单中文辨识无损，后台小核推理快 2 倍+
-                bmp = loadScaledBitmap(ctx, uri, 960);
+                // 1600px + ARGB_8888：确保 2400~3200px 竖屏精准命中 inSampleSize=2（540~720px 宽），文字锐利且不触发 inSampleSize=4 马赛克
+                bmp = loadScaledBitmap(ctx, uri, 1600);
             }
             if (bmp == null) return null;
+            if (bmp.getConfig() != Bitmap.Config.ARGB_8888) {
+                argbCopy = bmp.copy(Bitmap.Config.ARGB_8888, false);
+                if (argbCopy != null) bmp = argbCopy;
+            }
 
             OcrBillResult result = new OcrBillResult();
             InputImage image = InputImage.fromBitmap(bmp, 0);
             Text visionText = Tasks.await(getRecognizer().process(image), 8, TimeUnit.SECONDS);
             if (visionText == null) return result;
 
-            List<String> lines = buildVisualLines(visionText);
+            List<VisualLine> visualLines = buildVisualLinesWithHeight(visionText);
+            List<String> lines = new ArrayList<>(visualLines.size());
             StringBuilder full = new StringBuilder();
-            for (String line : lines) {
-                full.append(line).append('\n');
+            for (VisualLine vl : visualLines) {
+                lines.add(vl.text);
+                full.append(vl.text).append('\n');
             }
 
             String rawText = full.toString().trim();
             result.rawText = rawText;
             if (rawText.isEmpty()) return result;
 
+            // 防套娃自拍：如果截到的是时光记本自己的审核悬浮窗，直接跳过不二次弹窗
+            if (strictBillFilter && (rawText.contains("时光记本 · 截屏智能审核")
+                    || rawText.contains("截屏智能审核")
+                    || rawText.contains("入账后顺手删掉这张截图"))) {
+                result.isPaymentLike = false;
+                return result;
+            }
+
+            boolean hasStrongBillAnchor = STRONG_BILL_ANCHOR.matcher(rawText).find();
+
+            // 桌面 / 天气插件一票否决：手机桌面（含零下气温 -3℃、空气优、多个系统图标名）绝对不响应！
+            if (strictBillFilter && !hasStrongBillAnchor) {
+                if (WEATHER_WIDGET_HINT.matcher(rawText).find()) {
+                    result.isPaymentLike = false;
+                    return result;
+                }
+                Matcher iconMatcher = LAUNCHER_ICON_HINT.matcher(rawText);
+                int launcherHits = 0;
+                while (iconMatcher.find()) {
+                    launcherHits++;
+                    if (launcherHits >= 2) {
+                        result.isPaymentLike = false;
+                        return result;
+                    }
+                }
+            }
+
             boolean hasPaymentContext = PAYMENT_CONTEXT_HINT.matcher(rawText).find();
             result.channelHint = detectChannel(rawText);
 
             String cleaned = stripMarketingAndBalance(rawText);
-            double amount = extractBestAmount(lines, cleaned);
-            // 若出现独立大号金额行（如 -28.50 / ¥35.00）且有基本交易语境词，也放行，防止新版本支付页漏判
-            boolean hasStrongMoneySignal = MONEY_SIGNED_OR_SYMBOL.matcher(cleaned).find()
-                    && Pattern.compile("支付|付款|收款|转账|订单|消费|交易|商品|商户|账单|合计|总计|实付|零钱|银行|卡|元").matcher(rawText).find();
-            boolean looksBill = hasPaymentContext || hasStrongMoneySignal;
+            double amount = extractBestAmount(visualLines, cleaned);
 
-            if (strictBillFilter && (!looksBill || amount <= 0)) {
+            // 严格且精准：自动截屏必须同时满足「有明确交易金额 > 0」且「有明确货币/小数金额或真实支付上下文」，杜绝桌面零下温度 -3 或图标误触发！
+            boolean hasCurrencySymbolMoney = amount > 0 && (
+                    Pattern.compile("(?:[¥￥]|RMB|CNY)\\s*\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?").matcher(cleaned).find()
+                            || MONEY_YUAN.matcher(cleaned).find()
+                            || MONEY_GENERIC_YUAN.matcher(cleaned).find()
+            );
+            boolean isPureOtpNoise = Pattern.compile("验证码|动态码|校验码").matcher(rawText).find() && !hasStrongBillAnchor;
+            boolean looksBill = !isPureOtpNoise && (
+                    (hasPaymentContext && amount > 0)
+                            || (hasStrongBillAnchor)
+                            || (hasCurrencySymbolMoney && Pattern.compile("支付|付款|收款|实付|订单|账单|合计|总计|退款|消费|元").matcher(rawText).find())
+            );
+
+            if (strictBillFilter && !looksBill) {
                 result.isPaymentLike = false;
                 return result;
             }
@@ -320,9 +418,14 @@ public final class ScreenshotOcrEngine {
             result.engineLabel = "离线 OCR 智能识别";
             return result;
         } catch (Exception e) {
-            return new OcrBillResult();
+            OcrBillResult err = new OcrBillResult();
+            err.errorDetail = e.getClass().getSimpleName() + ": " + (e.getMessage() != null ? e.getMessage() : "");
+            return err;
         } finally {
-            if (shouldRecycle && bmp != null && !bmp.isRecycled()) {
+            if (argbCopy != null && !argbCopy.isRecycled()) {
+                argbCopy.recycle();
+            }
+            if (shouldRecycle && bmp != null && bmp != argbCopy && !bmp.isRecycled()) {
                 bmp.recycle();
             }
         }
@@ -498,10 +601,13 @@ public final class ScreenshotOcrEngine {
             String explicitBillCategory,
             String fullCleaned
     ) {
-        String hay = ((res.merchant != null ? res.merchant : "") + " " +
+        // 清理 8 位以上长串交易单号/订单号，杜绝微信单号 "100003980..." 误命中电信 "10000" 导致错归为话费！
+        String hay = (((res.merchant != null ? res.merchant : "") + " " +
                 (productDetail != null ? productDetail : "") + " " +
                 (explicitBillCategory != null ? explicitBillCategory : "") + " " +
-                (fullCleaned != null ? fullCleaned : "")).toLowerCase();
+                (fullCleaned != null ? fullCleaned : ""))
+                .replaceAll("\\d{8,}", " "))
+                .toLowerCase();
 
         String cleanDetail = simplifyProductDetail(productDetail);
         String detailSuffix = (!cleanDetail.isEmpty() && !cleanDetail.equals(res.merchant))
@@ -529,13 +635,33 @@ public final class ScreenshotOcrEngine {
                 res.purposeGuess = "投资理财收益到账";
                 return;
             }
-            if (matchesAny(hay, "红包", "转账", "微信转账", "向你付款", "收到转账")) {
+            if (matchesAny(hay, "红包", "转账", "微信转账", "向你付款", "收到转账", "现金奖励")) {
                 res.categoryName = "红包转账";
-                res.purposeGuess = "收到别人发的红包/转账";
+                res.purposeGuess = hay.contains("现金奖励")
+                        ? "收到现金红包奖励" + detailSuffix
+                        : "收到别人发的红包/转账" + detailSuffix;
                 return;
             }
             res.categoryName = "其他收入";
             res.purposeGuess = "收到一笔入账" + detailSuffix;
+            return;
+        }
+
+        // 0. 微信红包 / 朋友转账（高优先级，防止落入其他杂项）
+        if (matchesAny(hay, "微信红包", "发红包", "红包-发给", "转账给", "微信转账", "支付宝转账", "礼金", "随礼")) {
+            res.categoryName = "人情社交";
+            String target = "";
+            if (res.merchant != null) {
+                Matcher mp = Pattern.compile("(?:发给|转账给|给)([^\\s\\-]{1,12})").matcher(res.merchant);
+                if (mp.find() && mp.group(1) != null) target = mp.group(1).trim();
+            }
+            if (!target.isEmpty()) {
+                res.purposeGuess = hay.contains("红包")
+                        ? "给" + target + "发微信红包"
+                        : "给" + target + "转账";
+            } else {
+                res.purposeGuess = hay.contains("红包") ? "给朋友发微信红包" : "给朋友转账";
+            }
             return;
         }
 
@@ -591,8 +717,9 @@ public final class ScreenshotOcrEngine {
             return;
         }
 
-        // 4. 话费/流量/宽带/数码
-        if (matchesAny(hay, "中国移动", "中国联通", "中国电信", "10086", "10010", "10000", "话费", "流量", "宽带", "充值提醒", "手机充值", "数码通讯")) {
+        // 4. 话费/流量/宽带/数码（运营商短号严格用数字边界匹配，彻底杜绝单号前缀 10000 误杀！）
+        if (matchesAny(hay, "中国移动", "中国联通", "中国电信", "话费", "流量", "宽带", "充值提醒", "手机充值", "数码通讯")
+                || Pattern.compile("(?<!\\d)(?:10086|10010|10000)(?!\\d)").matcher(hay).find()) {
             res.categoryName = "数码通讯";
             res.purposeGuess = "充手机话费/流量" + detailSuffix;
             return;
@@ -747,7 +874,7 @@ public final class ScreenshotOcrEngine {
     private static String simplifyProductDetail(String detail) {
         if (detail == null) return "";
         String s = detail
-                .replaceAll("202\\d[-/年]\\d{1,2}[-/月]\\d{1,2}[日]?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?", "")
+                .replaceAll("202\\d[\\-/年]\\d{1,2}[\\-/月]\\d{1,2}[日]?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?", "")
                 .replaceAll("-{2,}", "-")
                 .replaceAll("^-|-$", "")
                 .trim();
@@ -778,6 +905,14 @@ public final class ScreenshotOcrEngine {
 
     private static String stripMarketingAndBalance(String text) {
         return text
+                // 彻底剔除时间行、单号行、气温/天气串、完整日期时间与 8 位以上单号串
+                .replaceAll("(?m)^.*(?:支付时间|交易时间|创建时间|下单时间|成交时间|乘车时间|转账时间|交易单号|商户单号|订单编号|订单号|流水号).*$", "")
+                .replaceAll("[-+]?\\d+\\s*[~～]\\s*[-+]?\\d+\\s*[℃°]C?", "")
+                .replaceAll("[-+]?\\d+\\s*[℃°]C?", "")
+                .replaceAll("20\\d{2}年\\d{1,2}月\\d{1,2}日(?:\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?", "")
+                .replaceAll("20\\d{2}[\\-/]\\d{1,2}[\\-/]\\d{1,2}(?:\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?", "")
+                .replaceAll("\\b\\d{1,2}:\\d{2}(?::\\d{2})?\\b", "")
+                .replaceAll("\\d{8,}", "")
                 .replaceAll("已解锁[^\\n]{0,30}(?:贴纸|好礼|积分|勋章)[^\\n]*", "")
                 .replaceAll("去兑换好礼|为您推荐[^\\n]*", "")
                 .replaceAll("(?:至高|最高|立减|满\\d+减|可领|返现|加享|优惠|补贴|省了)[^\\n，。]{0,16}\\d+(?:\\.\\d{1,2})?元?", "")
@@ -785,18 +920,37 @@ public final class ScreenshotOcrEngine {
                 .replaceAll("原价[^\\d\\n]{0,6}\\d+(?:\\.\\d{1,2})?元?", "");
     }
 
-    private static double extractBestAmount(List<String> lines, String cleaned) {
-        for (String rawLine : lines) {
-            String line = rawLine.trim();
-            if (line.contains("余额") || line.contains("优惠") || line.contains("立减") || line.contains("满")) {
+    private static double extractBestAmount(List<VisualLine> visualLines, String cleaned) {
+        // 第 1 优先级：独立大号金额行（如 -4.00 / +88.00 / ¥18.25 / 19.90），多候选时优先选视觉字号最大（maxHeight 最高）的一行！
+        double bestLineAmt = 0;
+        int bestLineHeight = -1;
+        for (VisualLine vl : visualLines) {
+            String line = vl.text.trim();
+            if (line.isEmpty() || line.contains("余额") || line.contains("优惠") || line.contains("立减")
+                    || line.contains("满") || line.contains("时间") || line.contains("单号")
+                    || line.contains("KB/s") || line.contains("5G") || line.contains("4G")) {
                 continue;
             }
+            // 排除纯日期/年份行
+            if (line.matches(".*20\\d{2}\\s*[年\\-/].*")) continue;
+
+            double cand = 0;
             Matcher md = MONEY_DECIMAL_LINE.matcher(line);
             if (md.matches()) {
-                double v = safeDouble(md.group(1));
-                if (v > 0) return v;
+                cand = safeDouble(md.group(1));
+            } else {
+                Matcher mi = MONEY_SIGNED_INT_LINE.matcher(line);
+                if (mi.matches()) {
+                    cand = safeDouble(mi.group(1));
+                }
+            }
+            if (cand > 0 && vl.maxHeight > bestLineHeight) {
+                bestLineAmt = cand;
+                bestLineHeight = vl.maxHeight;
             }
         }
+        if (bestLineAmt > 0) return bestLineAmt;
+
         Matcher m1 = MONEY_SIGNED_OR_SYMBOL.matcher(cleaned);
         while (m1.find()) {
             double v = safeDouble(m1.group(1));
@@ -934,15 +1088,16 @@ public final class ScreenshotOcrEngine {
 
     private static String sanitizeMerchant(String raw) {
         if (raw == null) return "";
-        String s = raw.trim().replaceAll("^[\\-*•·>]+", "").trim();
+        String s = raw.trim().replaceAll("^[<‹く《〈\\-*•·>]+", "").trim();
         if (s.length() < 2 || s.length() > 38) return "";
         if (NOISE_LINE.matcher(s).matches()) return "";
-        if (s.matches("^[\\d.,¥￥元+-\\s/:：]+$")) return "";
+        if (s.startsWith("账单详") || s.startsWith("订单详") || s.equals("账单管理")) return "";
+        if (s.matches("^[\\d.,¥￥元+\\s/:：\\-]+$")) return "";
         if (s.contains("KB/s") || s.contains("5G") || s.contains("4G") || s.contains("WiFi")) return "";
         if (s.startsWith("http") || s.contains("单号") || s.contains("贴纸") || s.contains("兑换好礼") || s.contains("为您推荐")) {
             return "";
         }
-        if (s.matches("^202\\d[-/年].*")) return "";
+        if (s.matches("^202\\d[\\-/年].*")) return "";
         return s;
     }
 

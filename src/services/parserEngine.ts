@@ -283,7 +283,8 @@ export function parseRawEventOffline(
 export function mergeTransactionsWithDedup(
   existing: Transaction[],
   incomingCandidates: ParsedCandidate[],
-  dedupWindowSeconds: number
+  dedupWindowSeconds: number,
+  targetBookId?: string
 ): {
   merged: Transaction[];
   addedCount: number;
@@ -296,6 +297,9 @@ export function mergeTransactionsWithDedup(
 
   for (const cand of incomingCandidates) {
     const dupIndex = list.findIndex((tx) => {
+      // 跳过已软删除的幽灵流水，且多人账本模式下仅在当前账本内去重，避免跨账本串台
+      if (tx.deleted) return false;
+      if (targetBookId && (tx.bookId || 'book_personal') !== targetBookId) return false;
       const sameType = tx.type === cand.type;
       const sameAmount = Math.abs(tx.amount - cand.amount) < 0.005;
       const withinTime = Math.abs(tx.timestamp - cand.timestamp) <= windowMs;

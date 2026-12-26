@@ -12,8 +12,12 @@ interface AutoLedgerPluginInterface {
     notificationListenerEnabled: boolean;
     smsPermissionGranted: boolean;
     mediaImagesPermissionGranted: boolean;
+    mediaImagesPartialOnly?: boolean;
     ignoringBatteryOptimizations: boolean;
     overlayPermissionGranted: boolean;
+    deviceManufacturer?: string;
+    deviceBrand?: string;
+    sdkInt?: number;
   }>;
   openNotificationListenerSettings(): Promise<void>;
   requestSmsPermissions(): Promise<{ granted: boolean }>;
@@ -41,6 +45,18 @@ interface AutoLedgerPluginInterface {
     body: string;
     timeoutMs?: number;
   }): Promise<{ status: number; body: string }>;
+  httpGetText(options: {
+    url: string;
+    timeoutMs?: number;
+  }): Promise<{ status: number; body: string }>;
+  saveImageToGallery(options: {
+    base64Data: string;
+    fileName: string;
+  }): Promise<{ saved: boolean; path?: string }>;
+  printDiaryImages(options: {
+    imagesBase64: string[];
+    jobName: string;
+  }): Promise<{ started: boolean }>;
   // 三指截屏自动识账 + 顶部审核弹窗配置 + 用户常用分类目录同步
   setCaptureConfig(options: {
     floatingEnabled: boolean;
@@ -52,6 +68,19 @@ interface AutoLedgerPluginInterface {
   }): Promise<void>;
   triggerFloatingCaptureNow(): Promise<void>;
   scanLatestScreenshotNow(): Promise<void>;
+  getCaptureDiagnostics(): Promise<{
+    serviceRunning: boolean;
+    watchedDirsCount: number;
+    mediaObserverActive: boolean;
+    screenshotWatchEnabled: boolean;
+    hasMediaPermission: boolean;
+    hasOverlayPermission: boolean;
+    logs: string[];
+  }>;
+  addListener(
+    eventName: 'nativeEventEnqueued',
+    listenerFunc: (data: { timestamp: number }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
   requestPostNotificationPermission(): Promise<{ granted: boolean }>;
   scheduleReminder(options: {
     id: string;
@@ -104,6 +133,7 @@ export async function getNativePermissionStatus(): Promise<NativePermissionStatu
       notificationListenerEnabled: false,
       smsPermissionGranted: false,
       mediaImagesPermissionGranted: false,
+      mediaImagesPartialOnly: false,
       ignoringBatteryOptimizations: false,
       overlayPermissionGranted: false,
     };
@@ -123,6 +153,7 @@ export async function getNativePermissionStatus(): Promise<NativePermissionStatu
       notificationListenerEnabled: false,
       smsPermissionGranted: false,
       mediaImagesPermissionGranted: false,
+      mediaImagesPartialOnly: false,
       ignoringBatteryOptimizations: false,
       overlayPermissionGranted: false,
     };
@@ -284,6 +315,46 @@ export async function scanLatestScreenshotNow(): Promise<void> {
   await AutoLedger.scanLatestScreenshotNow();
 }
 
+export interface CaptureDiagnosticsInfo {
+  serviceRunning: boolean;
+  watchedDirsCount: number;
+  mediaObserverActive: boolean;
+  screenshotWatchEnabled: boolean;
+  hasMediaPermission: boolean;
+  hasOverlayPermission: boolean;
+  logs: string[];
+}
+
+export async function getCaptureDiagnosticsNative(): Promise<CaptureDiagnosticsInfo | null> {
+  if (!isAndroidNative()) return null;
+  try {
+    return await AutoLedger.getCaptureDiagnostics();
+  } catch {
+    return null;
+  }
+}
+
+export function bindNativeEventEnqueuedListener(onEnqueued: () => void): () => void {
+  if (!isAndroidNative()) return () => {};
+  let removed = false;
+  let handle: { remove: () => Promise<void> } | null = null;
+  AutoLedger.addListener('nativeEventEnqueued', () => {
+    if (!removed) onEnqueued();
+  })
+    .then((h) => {
+      if (removed) {
+        h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    removed = true;
+    handle?.remove();
+  };
+}
+
 /**
  * 计算日程提醒触发毫秒时间戳（YYYY-MM-DD + HH:mm - 提前分钟数）
  */
@@ -383,6 +454,49 @@ export async function consumeNativeLanIncomingSync(): Promise<
   } catch {
     return [];
   }
+}
+
+export async function nativeHttpGetText(
+  url: string,
+  timeoutMs = 15_000
+): Promise<{ status: number; body: string }> {
+  if (isAndroidNative()) {
+    return AutoLedger.httpGetText({ url, timeoutMs });
+  }
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/vnd.github+json, application/json' },
+  });
+  const text = await res.text();
+  return { status: res.status, body: text };
+}
+
+export async function saveImageToGalleryNative(
+  base64Data: string,
+  fileName: string
+): Promise<{ saved: boolean; path?: string }> {
+  if (isAndroidNative()) {
+    return AutoLedger.saveImageToGallery({ base64Data, fileName });
+  }
+  // 浏览器/iOS PWA 兜底触发下载
+  const a = document.createElement('a');
+  a.href = base64Data;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  return { saved: true, path: fileName };
+}
+
+export async function printDiaryImagesNative(
+  imagesBase64: string[],
+  jobName = '时光记本·手绘日记'
+): Promise<boolean> {
+  if (isAndroidNative()) {
+    const res = await AutoLedger.printDiaryImages({ imagesBase64, jobName });
+    return Boolean(res?.started);
+  }
+  return false;
 }
 
 export function parseDeepLinkUrl(urlStr: string): ShortcutTransactionPayload | null {

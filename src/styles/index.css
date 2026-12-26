@@ -65,6 +65,7 @@ textarea {
     radial-gradient(circle at 12% 8%, var(--bg-radial-1), transparent 44%),
     radial-gradient(circle at 90% 24%, var(--bg-radial-2), transparent 46%);
   overflow: hidden;
+  transition: background-color 0.24s ease, color 0.2s ease;
 }
 
 .scroll-container {
@@ -72,6 +73,8 @@ textarea {
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  contain: layout style;
   padding-top: calc(var(--safe-top) + 12px);
   padding-bottom: calc(var(--safe-bottom) + 116px);
   padding-left: 16px;
@@ -144,29 +147,30 @@ button:not(:disabled):active {
 .bottom-nav {
   position: relative;
   pointer-events: auto;
-  background: color-mix(in srgb, var(--bg-card-solid) 92%, transparent);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
+  /* 移除高耗能 backdrop-filter: blur(22px)，改用高质感微透半实底 + 独立合成层，彻底消除安卓 WebView 帧率腰斩 */
+  background: color-mix(in srgb, var(--bg-card-solid) 97%, transparent);
   border: 1px solid var(--border-subtle);
   border-radius: 26px;
   padding: 6px;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   align-items: center;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transform: translateZ(0);
+  contain: layout style;
 }
 
-/* 液态水滴粘连拉丝 SVG 层（60fps 矢量无锯齿） */
-.liquid-nav-svg {
+/* 硬件加速 Canvas 2D 液态水滴层（零 DOM 变动，120fps 如德芙丝滑） */
+.liquid-nav-canvas {
   position: absolute;
   top: 6px;
-  bottom: 6px;
   left: 6px;
   width: calc(100% - 12px);
   height: calc(100% - 12px);
   pointer-events: none;
   z-index: 1;
-  overflow: visible;
+  display: block;
+  transform: translateZ(0);
 }
 
 .nav-tab-btn {
@@ -193,15 +197,20 @@ button:not(:disabled):active {
   transform: scale(0.92);
 }
 
-/* 切换页面零延迟轻盈过渡 */
-.tab-stage-enter {
-  animation: tabFadeLift 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+/* Keep-Alive 主栏位显隐切换：零销毁零重建，纯 GPU 140ms 轻盈浮入 */
+.tab-pane-active {
+  display: block;
+  animation: tabFadeLift 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab-pane-hidden {
+  display: none;
 }
 
 @keyframes tabFadeLift {
   from {
-    opacity: 0.45;
-    transform: translateY(6px);
+    opacity: 0.55;
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -280,28 +289,89 @@ button:not(:disabled):active {
   }
 }
 
-/* 右下角悬浮极简霓虹快记按钮 */
+/* 右下角悬浮液态霓虹玻璃快记球（与底部液态水滴导航呼应，圆润通透、轻盈不挡内容） */
 .floating-add-btn {
   position: absolute;
   right: 16px;
-  bottom: calc(var(--safe-bottom) + 86px);
+  bottom: calc(var(--safe-bottom) + 88px);
   z-index: 35;
-  width: 50px;
-  height: 50px;
-  border-radius: 18px;
-  background: linear-gradient(135deg, var(--neon-primary), var(--neon-secondary));
+  width: 54px;
+  height: 54px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    142deg,
+    color-mix(in srgb, var(--neon-primary) 82%, #ffffff 22%) 0%,
+    var(--neon-primary) 52%,
+    color-mix(in srgb, var(--neon-secondary) 82%, var(--neon-primary) 26%) 100%
+  );
   color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: none;
+  border: 1.5px solid rgba(255, 255, 255, 0.56);
   cursor: pointer;
-  transition: transform 0.16s ease, box-shadow 0.2s ease;
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--neon-primary) 42%, transparent);
+  overflow: visible;
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.24s ease;
+  box-shadow:
+    0 10px 26px color-mix(in srgb, var(--neon-primary) 42%, transparent),
+    0 3px 10px rgba(15, 23, 42, 0.14),
+    inset 0 2px 4px rgba(255, 255, 255, 0.54),
+    inset 0 -3px 7px rgba(0, 0, 0, 0.18);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 液态球顶部月牙玻璃高光反射 */
+.floating-add-btn::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 9px;
+  right: 9px;
+  height: 17px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.08) 78%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+/* 外圈轻盈柔光环 */
+.floating-add-btn::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--neon-primary) 34%, transparent);
+  background: radial-gradient(
+    circle at 32% 28%,
+    color-mix(in srgb, var(--neon-primary) 24%, transparent),
+    transparent 72%
+  );
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+.floating-add-btn svg {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 1.5px 3px rgba(0, 0, 0, 0.2));
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .floating-add-btn:active {
-  transform: scale(0.92);
+  transform: scale(0.88);
+  box-shadow:
+    0 5px 14px color-mix(in srgb, var(--neon-primary) 36%, transparent),
+    inset 0 2px 5px rgba(255, 255, 255, 0.42),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.22);
+}
+
+.floating-add-btn:active svg {
+  transform: rotate(90deg) scale(0.94);
 }
 
 .neon-pill {
@@ -309,25 +379,33 @@ button:not(:disabled):active {
   border: 1px solid var(--border-subtle);
   background: var(--bg-input);
   color: var(--text-secondary);
-  transition: all 0.16s ease;
+  transition: all 0.14s ease;
 }
 
 .neon-pill-active {
   border-color: var(--neon-primary);
-  color: var(--neon-primary);
-  background: color-mix(in srgb, var(--neon-primary) 13%, transparent);
+  background: var(--neon-primary);
+  color: var(--on-neon-primary);
 }
 
 .sheet-backdrop {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(10, 15, 28, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(10, 15, 28, 0.52);
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  animation: backdropFadeIn 0.16s ease;
+}
+
+@keyframes backdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .sheet-panel {
@@ -342,17 +420,163 @@ button:not(:disabled):active {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: sheetSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sheetSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
 }
 
 @keyframes sheetSlideUp {
   from {
-    transform: translateY(36px);
-    opacity: 0.4;
+    transform: translateY(42px) scale(0.985);
+    opacity: 0.2;
   }
   to {
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
     opacity: 1;
+  }
+}
+
+/* ==================== 时光记本 · 纯 GPU 高性能微动效语言 ==================== */
+
+/* 1. 通用分段滑动胶囊指示器 */
+.seg-indicator {
+  transition: transform 0.28s cubic-bezier(0.34, 1.32, 0.64, 1);
+  will-change: transform;
+}
+
+/* 2. 子面板/卡片内容丝滑浮现（纯 transform + opacity，零重排） */
+.motion-panel {
+  animation: motionPanelIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes motionPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 3. 左右向内容切换（如 支出↔收入、上月↔下月） */
+.motion-slide-right {
+  animation: motionSlideRight 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes motionSlideRight {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.motion-slide-left {
+  animation: motionSlideLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes motionSlideLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* 4. 折叠抽屉 / 筛选区 / 手风琴丝滑展开 */
+.motion-expand {
+  transform-origin: top center;
+  animation: motionExpandIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes motionExpandIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scaleY(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+/* 5. 数字/圆心焦点切换时的轻弹微震 */
+.motion-pop {
+  animation: motionPopIn 0.24s cubic-bezier(0.34, 1.45, 0.64, 1) both;
+}
+
+@keyframes motionPopIn {
+  from {
+    opacity: 0.2;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 6. 进度条 GPU 横向平滑生长（scaleX，绝不触发布局 width 重排） */
+.motion-bar-grow {
+  transform-origin: left center;
+  animation: motionBarGrow 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes motionBarGrow {
+  from {
+    transform: scaleX(0.08);
+    opacity: 0.45;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+/* 7. 列表项极轻微阶梯浮入 */
+.motion-stagger-item {
+  animation: motionPanelIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 8. 圆环切换入场柔旋展开 */
+.motion-donut-spin {
+  animation: motionDonutSpin 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes motionDonutSpin {
+  from {
+    opacity: 0.35;
+    transform: rotate(-112deg) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(-90deg) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-panel,
+  .motion-slide-right,
+  .motion-slide-left,
+  .motion-expand,
+  .motion-pop,
+  .motion-bar-grow,
+  .motion-stagger-item,
+  .motion-donut-spin,
+  .tab-stage-enter,
+  .sheet-panel,
+  .sheet-backdrop {
+    animation: none !important;
+  }
+  .seg-indicator {
+    transition: none !important;
   }
 }
 
@@ -383,4 +607,164 @@ button:not(:disabled):active {
     opacity: 1;
     transform: translate(-50%, 0);
   }
+}
+
+/* ==================== 手绘绘本日记 · 飞纸入盒 & 340ms 疾速 3D 翻页特效 ==================== */
+
+.diary-paper-surface {
+  position: relative;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  box-shadow:
+    0 12px 30px rgba(68, 52, 38, 0.11),
+    0 2px 6px rgba(68, 52, 38, 0.06);
+  transition: background-image 0.35s ease;
+}
+
+/* 存入时光记本：一张手绘信纸折缩成信笺，沿弧线飞入底部时光木盒 */
+@keyframes paperFlyIntoBox {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+    border-radius: 22px;
+  }
+  32% {
+    opacity: 0.98;
+    transform: translate3d(0, -26px, 0) scale(0.74, 0.62) rotate(-5deg);
+    border-radius: 16px;
+  }
+  72% {
+    opacity: 0.92;
+    transform: translate3d(0, 118px, 0) scale(0.32, 0.24) rotate(7deg);
+    border-radius: 12px;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 168px, 0) scale(0.12, 0.08) rotate(12deg);
+    border-radius: 8px;
+  }
+}
+
+.diary-paper-fly {
+  animation: paperFlyIntoBox 0.78s cubic-bezier(0.38, 0.05, 0.32, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes timeBoxPop {
+  0% {
+    opacity: 0;
+    transform: translateY(36px) scale(0.84);
+  }
+  26% {
+    opacity: 1;
+    transform: translateY(0) scale(1.04);
+  }
+  68% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.07);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.diary-timebox-pop {
+  animation: timeBoxPop 0.86s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes timeBoxLidClose {
+  0%,
+  52% {
+    transform: rotateX(-52deg) translateY(-6px);
+  }
+  78% {
+    transform: rotateX(4deg) translateY(0);
+  }
+  100% {
+    transform: rotateX(0deg) translateY(0);
+  }
+}
+
+.diary-timebox-lid {
+  transform-origin: center top;
+  animation: timeBoxLidClose 0.86s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sparkleBurst {
+  0%,
+  55% {
+    opacity: 0;
+    transform: scale(0.3) translateY(6px);
+  }
+  76% {
+    opacity: 1;
+    transform: scale(1.18) translateY(-10px);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.7) translateY(-24px);
+  }
+}
+
+.diary-sparkle-pop {
+  animation: sparkleBurst 0.9s ease-out both;
+}
+
+/* 精装绘本 3D 翻页特效（340ms 疾速利落，绝不拖慢操作） */
+.book-stage-3d {
+  perspective: 1400px;
+}
+
+@keyframes bookTurnNext {
+  0% {
+    opacity: 0.35;
+    transform: rotateY(-58deg) translateX(22px) scale(0.97);
+    transform-origin: left center;
+    filter: brightness(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: rotateY(0deg) translateX(0) scale(1);
+    transform-origin: left center;
+    filter: brightness(1);
+  }
+}
+
+@keyframes bookTurnPrev {
+  0% {
+    opacity: 0.35;
+    transform: rotateY(58deg) translateX(-22px) scale(0.97);
+    transform-origin: right center;
+    filter: brightness(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: rotateY(0deg) translateX(0) scale(1);
+    transform-origin: right center;
+    filter: brightness(1);
+  }
+}
+
+.book-page-turn-next {
+  animation: bookTurnNext 0.34s cubic-bezier(0.22, 0.88, 0.32, 1) both;
+  will-change: transform, opacity;
+}
+
+.book-page-turn-prev {
+  animation: bookTurnPrev 0.34s cubic-bezier(0.22, 0.88, 0.32, 1) both;
+  will-change: transform, opacity;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

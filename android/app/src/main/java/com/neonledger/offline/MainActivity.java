@@ -1,6 +1,7 @@
 package com.neonledger.offline;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -10,16 +11,58 @@ import androidx.core.view.WindowCompat;
 
 import com.getcapacitor.BridgeActivity;
 
+import java.io.File;
+
 public class MainActivity extends BridgeActivity {
+
+    private static final String PREF_CACHE_GUARD = "timebook_webview_cache_guard";
+    private static final String KEY_LAST_VERSION_CODE = "last_version_code";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // 在 WebView 初始化前清理旧版误注册的 Service Worker 与静态缓存（绝不动 IndexedDB/LocalStorage 用户数据）
+        purgeStaleServiceWorkerOnUpgrade();
         registerPlugin(AutoLedgerPlugin.class);
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         handleIncomingShareIntent(getIntent());
+    }
+
+    private void purgeStaleServiceWorkerOnUpgrade() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREF_CACHE_GUARD, MODE_PRIVATE);
+            android.content.pm.PackageInfo pi = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            long curVer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pi.getLongVersionCode()
+                    : pi.versionCode;
+            long prevVer = prefs.getLong(KEY_LAST_VERSION_CODE, -1L);
+            File swDir = new File(getApplicationInfo().dataDir, "app_webview/Default/Service Worker");
+            if (prevVer != curVer || swDir.exists()) {
+                deleteRecursively(swDir);
+                deleteRecursively(new File(getApplicationInfo().dataDir, "app_webview/Default/Code Cache"));
+                deleteRecursively(new File(getApplicationInfo().dataDir, "app_webview/Default/Cache"));
+                prefs.edit().putLong(KEY_LAST_VERSION_CODE, curVer).apply();
+            }
+        } catch (Throwable ignored) {
+            // 清理失败不影响正常启动
+        }
+    }
+
+    private void deleteRecursively(File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        target.delete();
     }
 
     @Override

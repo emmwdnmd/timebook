@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  BookOpenCheck,
+  CalendarDays,
   Cat,
   Plus,
   Settings,
@@ -13,6 +13,7 @@ import {
   AppSettings,
   Category,
   DailyReviewNote,
+  DiaryEntry,
   LedgerBook,
   NativePermissionStatus,
   ParseRule,
@@ -47,10 +48,15 @@ import {
   mergeSharedBookTransactions,
 } from './services/lanSyncEngine';
 import { formatDateKey } from './services/reviewEngine';
-import { computePetVitals } from './services/petEngine';
+import {
+  computePetVitals,
+  grantDailyFoodOrReviveCheckIn,
+  REVIVE_REQUIRED_DAYS,
+} from './services/petEngine';
 import { isZhipuApiKey, sanitizeApiKey } from './services/aiService';
 import {
   authenticateWithBiometric,
+  bindNativeEventEnqueuedListener,
   bindNativeLifecycleListeners,
   cancelReminderNative,
   computeScheduleTriggerAtMs,
@@ -73,7 +79,10 @@ import { QuickAddSheet } from './components/QuickAddSheet';
 import { SharedBookModal } from './components/SharedBookModal';
 import { BiometricLockScreen } from './components/BiometricLockScreen';
 import { LiquidBottomNav } from './components/LiquidBottomNav';
+import { OnboardingModal } from './components/OnboardingModal';
 import { hapticLight, hapticSuccess } from './services/haptics';
+
+const ONBOARDING_STORAGE_KEY = 'timebook_onboarded_v1';
 
 type TabId = 'home' | 'stats' | 'review' | 'pet' | 'settings';
 
@@ -81,12 +90,25 @@ export const App: React.FC = () => {
   const [state, setState] = useState<LedgerState>(() => createInitialState());
   const [hydrated, setHydrated] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('home');
+  const [todayDateKey, setTodayDateKey] = useState<string>(() => formatDateKey(Date.now()));
+  // 懒挂载 + Keep-Alive 缓存已访问的主 Tab：切栏位零重建、3D萌宠免重复加载、水滴动画全程零掉帧！
+  const [mountedTabs, setMountedTabs] = useState<Record<TabId, boolean>>({
+    home: true,
+    stats: false,
+    review: false,
+    pet: false,
+    settings: false,
+  });
   const [reviewSubTarget, setReviewSubTarget] = useState<{
     mode: ReviewSubMode;
+    dateKey?: string;
+    scope?: 'daily' | 'monthly';
     nonce: number;
   } | null>(null);
+  const [reviewActiveSubMode, setReviewActiveSubMode] = useState<ReviewSubMode>('overview');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [bookModalOpen, setBookModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -99,6 +121,14 @@ export const App: React.FC = () => {
   const stateRef = useRef<LedgerState>(state);
   stateRef.current = state;
   const toastTimerRef = useRef<number | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    // 切换底部任意主栏位时自动回到页面顶部，保证 3D 萌宠与各页标题始终在视野首位
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -107,7 +137,10 @@ export const App: React.FC = () => {
   }, []);
 
   const switchTab = useCallback((next: TabId) => {
-    setActiveTab(next);
+    setMountedTabs((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
+    startTransition(() => {
+      setActiveTab(next);
+    });
   }, []);
 
   const [permStatus, setPermStatus] = useState<NativePermissionStatus>({
@@ -170,6 +203,23 @@ export const App: React.FC = () => {
       setState(loaded);
       applyTheme(loaded.settings.themeId, loaded.settings.showNeonGlow);
       setHydrated(true);
+      // 仅对全新零数据安装用户弹出 3 页开箱引导；已有账单或日记的老用户自动标记跳过不打扰
+      try {
+        const seen = localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
+        const hasHistoryData =
+          loaded.transactions.length > 0 ||
+          Object.keys(loaded.diaryEntries || {}).length > 0 ||
+          Object.keys(loaded.dailyNotes || {}).length > 0;
+        if (!seen) {
+          if (hasHistoryData) {
+            localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+          } else {
+            setOnboardingOpen(true);
+          }
+        }
+      } catch {
+        // ignore storage access issues
+      }
       if (loaded.settings.biometricLockEnabled && isAndroidNative()) {
         setIsLocked(true);
         window.setTimeout(() => {
@@ -349,7 +399,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      const todayKey = formatDateKey(Date.now());
+      const now = Date.now();
       setState((prev) => {
         const currentBookId = prev.settings.activeBookId || PERSONAL_BOOK_ID;
         const mergedCats =
@@ -364,7 +414,8 @@ export const App: React.FC = () => {
         const { merged, addedCount, dedupedCount } = mergeTransactionsWithDedup(
           prev.transactions,
           candidates,
-          prev.settings.dedupWindowSeconds
+          prev.settings.dedupWindowSeconds,
+          currentBookId
         );
         // 为新入库的交易打上当前账本与记账人标记
         const tagged = merged.map((tx) =>
@@ -380,13 +431,14 @@ export const App: React.FC = () => {
 
         let nextPet = prev.pet;
         let bonusHint = '';
-        if (addedCount > 0 && prev.pet.lastTxRewardDateKey !== todayKey) {
-          nextPet = {
-            ...prev.pet,
-            foodCount: prev.pet.foodCount + 2,
-            lastTxRewardDateKey: todayKey,
-          };
-          bonusHint = ' · 小时+2粮';
+        if (addedCount > 0) {
+          const petRes = grantDailyFoodOrReviveCheckIn(prev.pet, 'tx', now);
+          nextPet = petRes.nextPet;
+          if (petRes.mode === 'revive' && !petRes.alreadyDoneToday) {
+            bonusHint = ` · 星石 ${petRes.reviveStreak}/${REVIVE_REQUIRED_DAYS}`;
+          } else if (petRes.foodAdded > 0) {
+            bonusHint = ` · ${prev.pet.name}+1粮`;
+          }
         }
         if (addedCount > 0) {
           showToast(
@@ -435,12 +487,14 @@ export const App: React.FC = () => {
         matchedRuleName: '快捷指令',
       };
 
+      const now = Date.now();
       setState((prev) => {
         const currentBookId = prev.settings.activeBookId || PERSONAL_BOOK_ID;
         const { merged, addedCount } = mergeTransactionsWithDedup(
           prev.transactions,
           [candidate],
-          prev.settings.dedupWindowSeconds
+          prev.settings.dedupWindowSeconds,
+          currentBookId
         );
         const tagged = merged.map((tx) =>
           tx.bookId
@@ -452,14 +506,16 @@ export const App: React.FC = () => {
                 authorName: prev.settings.userNickname || '我',
               }
         );
+        let nextPet = prev.pet;
         if (addedCount > 0) {
+          nextPet = grantDailyFoodOrReviveCheckIn(prev.pet, 'tx', now).nextPet;
           showToast(
             `快捷指令已记账：${payload.merchant} ${
               payload.type === 'expense' ? '-' : '+'
             }${prev.settings.currencySymbol}${payload.amount.toFixed(2)}`
           );
         }
-        return { ...prev, transactions: tagged };
+        return { ...prev, transactions: tagged, pet: nextPet };
       });
     },
     [showToast]
@@ -531,6 +587,8 @@ export const App: React.FC = () => {
 
     const dispose = bindNativeLifecycleListeners({
       onResume: () => {
+        const latestDay = formatDateKey(Date.now());
+        setTodayDateKey((prev) => (prev === latestDay ? prev : latestDay));
         refreshPermissions();
         if (stateRef.current.settings.autoSyncOnResume) {
           syncPendingNative(true);
@@ -551,7 +609,23 @@ export const App: React.FC = () => {
       },
       onShortcutPayload: ingestShortcutPayload,
     });
-    return dispose;
+
+    // 原生悬浮窗确认入账 / 短信 / 通知入队时实时拉取，前台零延迟可见
+    const disposeEnqueued = bindNativeEventEnqueuedListener(() => {
+      syncPendingNative(true);
+    });
+
+    // 每分钟检查一次跨午夜自然日变化，保证 Keep-Alive 保活后「今日」自动刷新
+    const dayCheckTimer = window.setInterval(() => {
+      const latestDay = formatDateKey(Date.now());
+      setTodayDateKey((prev) => (prev === latestDay ? prev : latestDay));
+    }, 60_000);
+
+    return () => {
+      dispose();
+      disposeEnqueued();
+      window.clearInterval(dayCheckTimer);
+    };
   }, [hydrated, refreshPermissions, syncPendingNative, ingestShortcutPayload, triggerBiometricUnlock]);
 
   const handleSaveTransaction = (
@@ -559,8 +633,7 @@ export const App: React.FC = () => {
     editingId?: string
   ) => {
     const now = Date.now();
-    const todayKey = formatDateKey(now);
-    let earnedFood = false;
+    let toastSuffix = '';
 
     setState((prev) => {
       const currentBookId = prev.settings.activeBookId || PERSONAL_BOOK_ID;
@@ -602,14 +675,19 @@ export const App: React.FC = () => {
       }
 
       let nextPet = prev.pet;
-      // 仅当日首次记账才奖励口粮，当日后续再记账不再重复加粮
-      if (!editingId && prev.pet.lastTxRewardDateKey !== todayKey) {
-        earnedFood = true;
-        nextPet = {
-          ...prev.pet,
-          foodCount: prev.pet.foodCount + 2,
-          lastTxRewardDateKey: todayKey,
-        };
+      // 每日记账首笔（或嗝屁后连续 5 天星石打卡）统一走硬核养成引擎
+      if (!editingId) {
+        const petRes = grantDailyFoodOrReviveCheckIn(prev.pet, 'tx', now);
+        nextPet = petRes.nextPet;
+        if (petRes.mode === 'revive' && !petRes.alreadyDoneToday) {
+          toastSuffix = petRes.reviveCanUnlock
+            ? ` · ✨ 5/5 唤醒星石已集齐！快去唤醒「${prev.pet.name}」`
+            : ` · ⭐ 唤醒星石 ${petRes.reviveStreak}/${REVIVE_REQUIRED_DAYS} 天已点亮`;
+        } else if (petRes.foodAdded > 0) {
+          toastSuffix = ` · 今日首记奖励 +1 份口粮 🦴`;
+        } else if (petRes.bagFull) {
+          toastSuffix = ` · 口粮背包已满(2/2)，改赠 +10 时光币`;
+        }
       }
 
       return {
@@ -621,13 +699,7 @@ export const App: React.FC = () => {
     });
 
     hapticSuccess();
-    showToast(
-      editingId
-        ? '交易记录已更新'
-        : earnedFood
-        ? '今日首记成功！奖励萌宠 +2 份口粮 🦴'
-        : '已离线保存记账'
-    );
+    showToast(editingId ? '交易记录已更新' : `已离线保存记账${toastSuffix}`);
   };
 
   const handleDeleteTransaction = (id: string) => {
@@ -680,6 +752,38 @@ export const App: React.FC = () => {
     }));
   };
 
+  const handleDeleteDailyNote = (dateKey: string) => {
+    setState((prev) => {
+      const next = { ...prev.dailyNotes };
+      delete next[dateKey];
+      return {
+        ...prev,
+        dailyNotes: next,
+      };
+    });
+  };
+
+  const handleSaveDiaryEntry = (entry: DiaryEntry) => {
+    setState((prev) => ({
+      ...prev,
+      diaryEntries: {
+        ...prev.diaryEntries,
+        [entry.dateKey]: entry,
+      },
+    }));
+  };
+
+  const handleDeleteDiaryEntry = (dateKey: string) => {
+    setState((prev) => {
+      const next = { ...prev.diaryEntries };
+      delete next[dateKey];
+      return {
+        ...prev,
+        diaryEntries: next,
+      };
+    });
+  };
+
   const handleAddSchedule = async (
     draft: Omit<ScheduleItem, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
@@ -723,7 +827,7 @@ export const App: React.FC = () => {
 
       const ok = await scheduleReminderNative({
         id: created.id,
-        title: `${isAlarm ? '⏰ ' : '🔔 '}${created.title}`,
+        title: created.title,
         body: bodyParts.join(' · '),
         triggerAtMs,
         isAlarm,
@@ -769,7 +873,7 @@ export const App: React.FC = () => {
         if (target.note) bodyParts.push(target.note);
         await scheduleReminderNative({
           id: target.id,
-          title: `${isAlarm ? '⏰ ' : '🔔 '}${target.title}`,
+          title: target.title,
           body: bodyParts.join(' · '),
           triggerAtMs,
           isAlarm,
@@ -798,16 +902,21 @@ export const App: React.FC = () => {
     const todayKey = formatDateKey(Date.now());
     setState((prev) => {
       const alreadyHadForDate = Boolean(prev.aiReviews[review.dateKey]);
-      const rewardFood = !alreadyHadForDate && review.dateKey === todayKey ? 1 : 0;
+      const rewardCoins = !alreadyHadForDate && review.dateKey === todayKey ? 6 : 0;
       return {
         ...prev,
         aiReviews: {
           ...prev.aiReviews,
           [review.dateKey]: review,
         },
-        pet: rewardFood > 0
-          ? { ...prev.pet, foodCount: prev.pet.foodCount + rewardFood }
-          : prev.pet,
+        pet:
+          rewardCoins > 0
+            ? {
+                ...prev.pet,
+                coins: (prev.pet.coins ?? 40) + rewardCoins,
+                exp: (prev.pet.exp || 0) + 10,
+              }
+            : prev.pet,
       };
     });
   };
@@ -852,7 +961,8 @@ export const App: React.FC = () => {
         const { merged, addedCount, dedupedCount } = mergeTransactionsWithDedup(
           prev.transactions,
           candidates,
-          prev.settings.dedupWindowSeconds
+          prev.settings.dedupWindowSeconds,
+          currentBookId
         );
         const tagged = merged.map((tx) =>
           tx.bookId
@@ -913,21 +1023,21 @@ export const App: React.FC = () => {
   }> = [
     { id: 'home', label: '流水', icon: WalletCards },
     { id: 'stats', label: '曲线', icon: Activity },
-    { id: 'review', label: '复盘', icon: BookOpenCheck },
+    { id: 'review', label: '日历', icon: CalendarDays },
     { id: 'pet', label: '萌宠', icon: Cat, alertDot: petNeedsAlert },
     { id: 'settings', label: '设置', icon: Settings },
   ];
-
-  const activeIndex = Math.max(0, navItems.findIndex((item) => item.id === activeTab));
 
   return (
     <div className="app-shell">
       {toast && <div className="toast-banner">{toast}</div>}
 
-      <main className="scroll-container">
-        <div key={activeTab} className="tab-stage-enter">
-          {activeTab === 'home' && activeBook && (
+      <main ref={mainScrollRef} className="scroll-container">
+        {mountedTabs.home && activeBook && (
+          <div className={activeTab === 'home' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <HomeView
+              isActive={activeTab === 'home'}
+              todayDateKey={todayDateKey}
               transactions={activeBookTransactions}
               activeBook={activeBook}
               categories={state.categories}
@@ -948,46 +1058,92 @@ export const App: React.FC = () => {
               onOpenAutoSettings={() => switchTab('settings')}
               onOpenBookModal={() => setBookModalOpen(true)}
             />
-          )}
+          </div>
+        )}
 
-          {activeTab === 'stats' && (
+        {mountedTabs.stats && (
+          <div className={activeTab === 'stats' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <StatsView
-              transactions={activeBookTransactions}
-              categories={state.categories}
-              accounts={state.accounts}
-              settings={state.settings}
-            />
-          )}
-
-          {activeTab === 'review' && (
-            <ReviewView
+              isActive={activeTab === 'stats'}
               transactions={activeBookTransactions}
               categories={state.categories}
               accounts={state.accounts}
               dailyNotes={state.dailyNotes}
               schedules={state.schedules}
               aiReviews={state.aiReviews}
-              aiConfig={state.aiConfig}
               settings={state.settings}
-              initialSubMode={reviewSubTarget?.mode}
-              initialSubNonce={reviewSubTarget?.nonce}
-              onSaveDailyNote={handleSaveDailyNote}
-              onAddSchedule={handleAddSchedule}
-              onToggleSchedule={handleToggleSchedule}
-              onDeleteSchedule={handleDeleteSchedule}
               onEditTransaction={(tx) => {
                 setEditingTx(tx);
                 setSheetOpen(true);
               }}
+            />
+          </div>
+        )}
+
+        {mountedTabs.review && (
+          <div className={activeTab === 'review' ? 'tab-pane-active' : 'tab-pane-hidden'}>
+            <ReviewView
+              isActive={activeTab === 'review'}
+              transactions={activeBookTransactions}
+              categories={state.categories}
+              accounts={state.accounts}
+              dailyNotes={state.dailyNotes}
+              diaryEntries={state.diaryEntries}
+              schedules={state.schedules}
+              aiReviews={state.aiReviews}
+              aiConfig={state.aiConfig}
+              settings={state.settings}
+              initialSubMode={reviewSubTarget?.mode}
+              initialSubNonce={reviewSubTarget?.nonce}
+              initialAiDateKey={reviewSubTarget?.dateKey}
+              initialAiScope={reviewSubTarget?.scope}
+              onSaveDailyNote={handleSaveDailyNote}
+              onDeleteDailyNote={handleDeleteDailyNote}
+              onSaveDiaryEntry={handleSaveDiaryEntry}
+              onDeleteDiaryEntry={handleDeleteDiaryEntry}
+              onUpdateDiaryFont={(fontId) => handleUpdateSettings({ diaryFontId: fontId })}
+              onAddCustomDiaryTag={(tag) =>
+                setState((prev) => {
+                  const cur = prev.settings.customDiaryTags || [];
+                  if (cur.includes(tag)) return prev;
+                  return {
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      customDiaryTags: [tag, ...cur],
+                    },
+                  };
+                })
+              }
+              onRemoveCustomDiaryTag={(tag) =>
+                setState((prev) => ({
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    customDiaryTags: (prev.settings.customDiaryTags || []).filter((t) => t !== tag),
+                  },
+                }))
+              }
+              onSubModeChange={setReviewActiveSubMode}
+              onAddSchedule={handleAddSchedule}
+              onToggleSchedule={handleToggleSchedule}
+              onDeleteSchedule={handleDeleteSchedule}
               onUpdateAiConfig={handleUpdateAiConfig}
               onSaveAiReview={handleSaveAiReview}
               onDeleteAiReview={handleDeleteAiReview}
+              onEditTransaction={(tx) => {
+                setEditingTx(tx);
+                setSheetOpen(true);
+              }}
               onNotify={showToast}
             />
-          )}
+          </div>
+        )}
 
-          {activeTab === 'pet' && (
+        {mountedTabs.pet && (
+          <div className={activeTab === 'pet' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <PetView
+              isActive={activeTab === 'pet'}
               pet={state.pet}
               transactions={activeBookTransactions}
               settings={state.settings}
@@ -1003,10 +1159,13 @@ export const App: React.FC = () => {
               }}
               onNotify={showToast}
             />
-          )}
+          </div>
+        )}
 
-          {activeTab === 'settings' && (
+        {mountedTabs.settings && (
+          <div className={activeTab === 'settings' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <SettingsView
+              isActive={activeTab === 'settings'}
               settings={state.settings}
               rules={state.rules}
               categories={state.categories}
@@ -1070,13 +1229,17 @@ export const App: React.FC = () => {
                 }));
                 showToast('已清空当前账本交易流水');
               }}
+              onOpenOnboarding={() => setOnboardingOpen(true)}
               onNotify={showToast}
             />
-          )}
-        </div>
+          </div>
+        )}
       </main>
 
-      {activeTab !== 'pet' && (
+      {/* 仅在流水、曲线与日历首页显示快记「+」液态悬浮球，在萌宠、设置、AI复盘与手绘日记书写台自动隐藏避免遮挡按钮 */}
+      {(activeTab === 'home' ||
+        activeTab === 'stats' ||
+        (activeTab === 'review' && reviewActiveSubMode === 'overview')) && (
         <button
           type="button"
           onClick={() => {
@@ -1087,7 +1250,11 @@ export const App: React.FC = () => {
           className="floating-add-btn"
           aria-label="自定义添加收支"
         >
-          <Plus size={24} strokeWidth={2.7} />
+          <span
+            className="absolute top-[11px] left-[13px] w-1.5 h-1.5 rounded-full pointer-events-none"
+            style={{ background: 'rgba(255,255,255,0.82)' }}
+          />
+          <Plus size={24} strokeWidth={2.6} />
         </button>
       )}
 
@@ -1181,6 +1348,19 @@ export const App: React.FC = () => {
           onUnlockClick={triggerBiometricUnlock}
         />
       )}
+
+      {/* 极简 3 页首次开箱引导（老用户自动跳过） */}
+      <OnboardingModal
+        open={onboardingOpen && !isLocked}
+        onFinish={() => {
+          setOnboardingOpen(false);
+          try {
+            localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+          } catch {
+            // ignore
+          }
+        }}
+      />
     </div>
   );
 };

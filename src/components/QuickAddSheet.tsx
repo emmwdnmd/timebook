@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Delete, ExternalLink, MessageSquareText, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Delete, ExternalLink, MessageSquareText, Plus, Trash2, X } from 'lucide-react';
 import { openSourceSmsNative } from '../services/nativeBridge';
 import {
   Account,
@@ -8,6 +8,7 @@ import {
   TransactionType,
 } from '../types/ledger';
 import { AVAILABLE_ICON_NAMES, IconBadge } from './IconBadge';
+import { SafeDeleteModal } from './SafeDeleteModal';
 
 interface QuickAddSheetProps {
   open: boolean;
@@ -37,6 +38,27 @@ function toDatetimeLocalValue(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * 显式按本地时区解析 datetime-local 字符串（避免部分 Android WebView 把无时区 ISO 当 UTC 偏差 8 小时）
+ */
+function parseDatetimeLocalSafe(val: string): number {
+  const m = val.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (m) {
+    const dt = new Date(
+      Number(m[1]),
+      Number(m[2]) - 1,
+      Number(m[3]),
+      Number(m[4]),
+      Number(m[5]),
+      0,
+      0
+    ).getTime();
+    if (Number.isFinite(dt)) return dt;
+  }
+  const fallback = Date.parse(val);
+  return Number.isFinite(fallback) ? fallback : Date.now();
 }
 
 export function evalAmountExpression(expr: string): number {
@@ -79,6 +101,13 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
   const [showNewAcc, setShowNewAcc] = useState(false);
   const [newAccName, setNewAccName] = useState('');
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
+  // 使用 ref 读取最新分类/账户，彻底修复在弹窗内新建自定义分类/账户时触发 useEffect 清空已填表单的 Bug！
+  const categoriesRef = useRef(categories);
+  categoriesRef.current = categories;
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
 
   useEffect(() => {
     if (!open) return;
@@ -93,9 +122,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     } else {
       setType('expense');
       setAmountExpr('');
-      const firstExp = categories.find((c) => c.type === 'expense');
-      setCategoryId(firstExp?.id || categories[0]?.id || '');
-      setAccountId(accounts[0]?.id || '');
+      const cats = categoriesRef.current;
+      const accs = accountsRef.current;
+      const firstExp = cats.find((c) => c.type === 'expense');
+      setCategoryId(firstExp?.id || cats[0]?.id || '');
+      setAccountId(accs[0]?.id || '');
       setMerchant('');
       setNote('');
       setDateTimeStr(toDatetimeLocalValue(Date.now()));
@@ -103,7 +134,8 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setKeypadExpanded(true);
     setShowNewCat(false);
     setShowNewAcc(false);
-  }, [open, editingTx, categories, accounts]);
+    setDeleteConfirmOpen(false);
+  }, [open, editingTx]);
 
   if (!open) return null;
 
@@ -169,7 +201,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
   const handleSubmit = () => {
     if (resolvedAmount <= 0) return;
-    const ts = Date.parse(dateTimeStr) || Date.now();
+    const ts = parseDatetimeLocalSafe(dateTimeStr);
     onSave(
       {
         type,
@@ -204,22 +236,29 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
             borderBottom: '1px solid var(--border-subtle)',
           }}
         >
-          {/* 第一行：支出/收入切换 + 操作按钮 */}
+          {/* 第一行：支出/收入滑动切换胶囊 + 操作按钮 */}
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
+            <div
+              className="relative grid grid-cols-2 p-0.5 rounded-full text-xs font-bold"
+              style={{
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <div
+                className="seg-indicator absolute top-0.5 bottom-0.5 left-0.5 rounded-full pointer-events-none"
+                style={{
+                  width: 'calc((100% - 4px) / 2)',
+                  transform: `translateX(${type === 'expense' ? 0 : 100}%)`,
+                  background: type === 'expense' ? 'var(--neon-expense)' : 'var(--neon-income)',
+                }}
+              />
               <button
                 type="button"
                 onClick={() => handleTypeSwitch('expense')}
-                className="px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer"
+                className="relative z-10 px-4 py-1.5 rounded-full transition-colors cursor-pointer whitespace-nowrap"
                 style={{
-                  background:
-                    type === 'expense'
-                      ? 'color-mix(in srgb, var(--neon-expense) 18%, transparent)'
-                      : 'var(--bg-input)',
-                  color: type === 'expense' ? 'var(--neon-expense)' : 'var(--text-secondary)',
-                  border: `1px solid ${
-                    type === 'expense' ? 'var(--neon-expense)' : 'transparent'
-                  }`,
+                  color: type === 'expense' ? '#FFFFFF' : 'var(--text-secondary)',
                 }}
               >
                 支出
@@ -227,16 +266,9 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               <button
                 type="button"
                 onClick={() => handleTypeSwitch('income')}
-                className="px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer"
+                className="relative z-10 px-4 py-1.5 rounded-full transition-colors cursor-pointer whitespace-nowrap"
                 style={{
-                  background:
-                    type === 'income'
-                      ? 'color-mix(in srgb, var(--neon-income) 18%, transparent)'
-                      : 'var(--bg-input)',
-                  color: type === 'income' ? 'var(--neon-income)' : 'var(--text-secondary)',
-                  border: `1px solid ${
-                    type === 'income' ? 'var(--neon-income)' : 'transparent'
-                  }`,
+                  color: type === 'income' ? '#FFFFFF' : 'var(--text-secondary)',
                 }}
               >
                 收入
@@ -247,10 +279,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               {editingTx && onDelete && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onDelete(editingTx.id);
-                    onClose();
-                  }}
+                  onClick={() => setDeleteConfirmOpen(true)}
                   className="p-1.5 rounded-full cursor-pointer"
                   style={{
                     background: 'color-mix(in srgb, var(--neon-expense) 14%, transparent)',
@@ -354,7 +383,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
 
             {showNewCat && (
               <div
-                className="p-3 rounded-2xl mb-3 space-y-2.5"
+                className="motion-expand p-3 rounded-2xl mb-3 space-y-2.5"
                 style={{
                   background: 'var(--bg-input)',
                   border: '1px solid var(--border-strong)',
@@ -364,6 +393,9 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                   value={newCatName}
                   onChange={(e) => setNewCatName(e.target.value)}
                   onFocus={() => setKeypadExpanded(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleCreateCategory();
+                  }}
                   placeholder="输入新分类名称（如：保险、母婴、茶饮）"
                   className="w-full px-3 py-2 rounded-xl text-xs outline-none"
                   style={{
@@ -472,11 +504,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
             </div>
 
             {showNewAcc && (
-              <div className="flex gap-2 mb-2">
+              <div className="motion-expand flex gap-2 mb-2">
                 <input
                   value={newAccName}
                   onChange={(e) => setNewAccName(e.target.value)}
                   onFocus={() => setKeypadExpanded(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleCreateAccount();
+                  }}
                   placeholder="新账户名（如：招行信用卡）"
                   className="flex-1 px-3 py-1.5 rounded-xl text-xs outline-none"
                   style={{
@@ -613,7 +648,11 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               className="text-[11px] font-medium flex items-center gap-1 cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
-              {keypadExpanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+              <ChevronDown
+                size={14}
+                className="transition-transform duration-200"
+                style={{ transform: keypadExpanded ? 'rotate(0deg)' : 'rotate(180deg)' }}
+              />
               {keypadExpanded ? '收起数字键盘（查看更多分类）' : '展开数字键盘输入金额'}
             </button>
 
@@ -683,6 +722,25 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
           )}
         </div>
       </div>
+
+      <SafeDeleteModal
+        open={deleteConfirmOpen && Boolean(editingTx)}
+        title="确定要删除这笔账单吗？"
+        targetSummary={
+          editingTx
+            ? `${editingTx.merchant} · ${editingTx.type === 'expense' ? '-' : '+'}${currencySymbol}${editingTx.amount.toFixed(2)}`
+            : undefined
+        }
+        description="删除后该笔交易将从收支流水与曲线统计中永久移除，请冷静确认。"
+        onCancel={() => setDeleteConfirmOpen(false)}
+        onConfirm={() => {
+          if (editingTx && onDelete) {
+            onDelete(editingTx.id);
+          }
+          setDeleteConfirmOpen(false);
+          onClose();
+        }}
+      />
     </div>
   );
 };

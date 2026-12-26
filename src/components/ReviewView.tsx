@@ -1,13 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  BookMarked,
+  ArrowLeft,
+  BookOpen,
   Bot,
   Calendar,
   CalendarDays,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Flame,
   PartyPopper,
   Sparkles,
@@ -20,6 +20,8 @@ import {
   AppSettings,
   Category,
   DailyReviewNote,
+  DiaryEntry,
+  DiaryFontId,
   SavedAiReview,
   ScheduleItem,
   Transaction,
@@ -32,82 +34,128 @@ import {
   CalendarDayDiaryPanel,
   CalendarDaySchedulePanel,
 } from './CalendarDayJournal';
+import { AiReviewView } from './AiReviewView';
+import { WatercolorDiaryStudio } from './WatercolorDiaryStudio';
 import { openSourceSmsNative } from '../services/nativeBridge';
 import { DatePickerModal } from './DatePickerModal';
-import { AiReviewView } from './AiReviewView';
+import { hapticLight } from '../services/haptics';
 
-export type ReviewSubMode = 'daily' | 'overview' | 'ai';
+export type ReviewSubMode = 'overview' | 'ai' | 'diary';
 
 interface ReviewViewProps {
+  isActive?: boolean;
   transactions: Transaction[];
   categories: Category[];
   accounts: Account[];
   dailyNotes: Record<string, DailyReviewNote>;
+  diaryEntries: Record<string, DiaryEntry>;
   schedules: ScheduleItem[];
   aiReviews: Record<string, SavedAiReview>;
   aiConfig: AiConfig;
   settings: AppSettings;
   initialSubMode?: ReviewSubMode;
   initialSubNonce?: number;
+  initialAiDateKey?: string;
+  initialAiScope?: 'daily' | 'monthly';
   onSaveDailyNote: (note: DailyReviewNote) => void;
+  onDeleteDailyNote: (dateKey: string) => void;
+  onSaveDiaryEntry: (entry: DiaryEntry) => void;
+  onDeleteDiaryEntry: (dateKey: string) => void;
+  onUpdateDiaryFont?: (fontId: DiaryFontId) => void;
+  onAddCustomDiaryTag?: (tag: string) => void;
+  onRemoveCustomDiaryTag?: (tag: string) => void;
+  onSubModeChange?: (mode: ReviewSubMode) => void;
   onAddSchedule: (item: Omit<ScheduleItem, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onToggleSchedule: (id: string) => void;
   onDeleteSchedule: (id: string) => void;
-  onEditTransaction: (tx: Transaction) => void;
   onUpdateAiConfig: (patch: Partial<AiConfig>) => void;
   onSaveAiReview: (review: SavedAiReview) => void;
   onDeleteAiReview: (key: string) => void;
+  onEditTransaction: (tx: Transaction) => void;
   onNotify: (msg: string) => void;
 }
 
-const MOOD_OPTIONS: Array<{
-  id: DailyReviewNote['mood'];
-  label: string;
-  color: string;
-}> = [
-  { id: 'great', label: '克制满意', color: '#059669' },
-  { id: 'steady', label: '正常平稳', color: '#4F46E5' },
-  { id: 'caution', label: '略微冲动', color: '#D97706' },
-  { id: 'overspend', label: '超支反思', color: '#E11D48' },
-];
-
 export const ReviewView: React.FC<ReviewViewProps> = ({
+  isActive = true,
   transactions,
   categories,
   accounts,
   dailyNotes,
+  diaryEntries,
   schedules,
   aiReviews,
   aiConfig,
   settings,
   initialSubMode,
   initialSubNonce,
+  initialAiDateKey,
+  initialAiScope,
   onSaveDailyNote,
+  onDeleteDailyNote,
+  onSaveDiaryEntry,
+  onDeleteDiaryEntry,
+  onUpdateDiaryFont,
+  onAddCustomDiaryTag,
+  onRemoveCustomDiaryTag,
+  onSubModeChange,
   onAddSchedule,
   onToggleSchedule,
   onDeleteSchedule,
-  onEditTransaction,
   onUpdateAiConfig,
   onSaveAiReview,
   onDeleteAiReview,
+  onEditTransaction,
   onNotify,
 }) => {
   const todayKey = formatDateKey(Date.now());
-  const [subMode, setSubMode] = useState<ReviewSubMode>(initialSubMode || 'daily');
+  const [subMode, setSubMode] = useState<ReviewSubMode>(initialSubMode || 'overview');
   const [selectedDate, setSelectedDate] = useState<string>(todayKey);
-  const [aiScopeTarget, setAiScopeTarget] = useState<'daily' | 'monthly'>('daily');
   const [calendarYear, setCalendarYear] = useState(() => new Date().getFullYear());
   const [calendarMonth, setCalendarMonth] = useState(() => new Date().getMonth() + 1);
+  const [detailOpen, setDetailOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [diaryOpen, setDiaryOpen] = useState(false);
-  const [aiNoteOpen, setAiNoteOpen] = useState(true);
-  const [calendarDayTab, setCalendarDayTab] = useState<'schedule' | 'diary' | 'finance'>('schedule');
+  const [aiNoteOpen, setAiNoteOpen] = useState(false);
+  const [txListOpen, setTxListOpen] = useState(false);
+  const [calendarDayTab, setCalendarDayTab] = useState<'schedule' | 'note' | 'finance'>('schedule');
+  const [aiTarget, setAiTarget] = useState<{
+    dateKey: string;
+    scope: 'daily' | 'monthly';
+    nonce: number;
+  }>({
+    dateKey: initialAiDateKey || todayKey,
+    scope: initialAiScope || 'daily',
+    nonce: 0,
+  });
+  const [resetSignal, setResetSignal] = useState(0);
 
   useEffect(() => {
     if (initialSubMode) {
       setSubMode(initialSubMode);
+      setDetailOpen(false);
     }
-  }, [initialSubMode, initialSubNonce]);
+    if (initialAiDateKey || initialAiScope) {
+      setAiTarget({
+        dateKey: initialAiDateKey || todayKey,
+        scope: initialAiScope || 'daily',
+        nonce: Date.now(),
+      });
+    }
+  }, [initialSubMode, initialSubNonce, initialAiDateKey, initialAiScope, todayKey]);
+
+  useEffect(() => {
+    onSubModeChange?.(subMode);
+  }, [subMode, onSubModeChange]);
+
+  // 跨 Tab 切换离开再返回时，所有局部展开项自动恢复初始收起态
+  useEffect(() => {
+    if (!isActive) {
+      setResetSignal((n) => n + 1);
+      setDetailOpen(false);
+      setTxListOpen(false);
+      setAiNoteOpen(false);
+      setPickerOpen(false);
+    }
+  }, [isActive]);
 
   const selectedMonthKey = `${calendarYear}-${String(calendarMonth).padStart(2, '0')}`;
   const holiday = useMemo(() => getHolidayInfo(selectedDate), [selectedDate]);
@@ -177,93 +225,90 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   };
 
   const jumpToInnerAi = (dateKey: string, scope: 'daily' | 'monthly') => {
-    handleSelectDateSync(dateKey);
-    setAiScopeTarget(scope);
+    setAiTarget({ dateKey, scope, nonce: Date.now() });
+    setDetailOpen(false);
     setSubMode('ai');
   };
 
-  const modeIndex = subMode === 'daily' ? 0 : subMode === 'overview' ? 1 : 2;
+  const modeIndex = subMode === 'overview' ? 0 : subMode === 'ai' ? 1 : 2;
+  const headerSubtitle =
+    subMode === 'overview'
+      ? '收支日历 · 行程闹钟 · 随记'
+      : subMode === 'ai'
+      ? '大模型深度洞察消费习惯'
+      : '手绘水彩纸 · 翻页书册 · 彩印';
 
   return (
-    <div className="space-y-4">
-      {/* 顶部标题 */}
-      <div className="pt-1 space-y-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            时光与复盘
-          </h1>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            每日详盘 · 日历日记与行程闹钟 · AI 深度复盘
-          </p>
-        </div>
+    <div className="space-y-3">
+      {/* 顶部标题 + 精致三栏弹性滑块切换（日历 | AI复盘 | 日记） */}
+      <div className="space-y-2 pt-0.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h1 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+              {subMode === 'overview'
+                ? detailOpen
+                  ? '当日详盘'
+                  : '时光日历'
+                : subMode === 'ai'
+                ? 'AI 复盘'
+                : '手绘日记'}
+            </h1>
+            <p className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+              {headerSubtitle}
+            </p>
+          </div>
 
-        {/* 三段式液态滑块模式切换条（每日 / 总览日历 / AI 复盘） */}
-        <div
-          className="relative grid grid-cols-3 p-1 rounded-2xl text-xs font-semibold"
-          style={{
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border-subtle)',
-          }}
-        >
           <div
-            className="absolute top-1 bottom-1 left-1 rounded-xl transition-transform duration-300"
+            className="relative grid grid-cols-3 p-1 rounded-2xl text-[11px] font-semibold shrink-0"
             style={{
-              width: 'calc((100% - 8px) / 3)',
-              transform: `translateX(${modeIndex * 100}%)`,
-              transitionTimingFunction: 'cubic-bezier(0.34, 1.38, 0.64, 1)',
-              background: 'var(--neon-primary)',
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-subtle)',
             }}
-          />
-          {(
-            [
-              { id: 'daily', label: '每日详盘', icon: Sparkles },
-              { id: 'overview', label: '时光日历', icon: CalendarDays },
-              { id: 'ai', label: 'AI 复盘', icon: Bot },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = subMode === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSubMode(tab.id)}
-                className="relative z-10 py-2 rounded-xl flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
-                style={{
-                  color: active ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
-                }}
-              >
-                <Icon size={13} />
-                {tab.label}
-              </button>
-            );
-          })}
+          >
+            <div
+              className="seg-indicator absolute top-1 bottom-1 left-1 rounded-xl pointer-events-none"
+              style={{
+                width: 'calc((100% - 8px) / 3)',
+                transform: `translateX(${modeIndex * 100}%)`,
+                background: 'var(--neon-primary)',
+              }}
+            />
+            {(
+              [
+                { id: 'overview', label: '日历', icon: CalendarDays },
+                { id: 'ai', label: 'AI复盘', icon: Bot },
+                { id: 'diary', label: '日记', icon: BookOpen },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = subMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    hapticLight();
+                    setDetailOpen(false);
+                    setSubMode(tab.id);
+                  }}
+                  className="relative z-10 px-2.5 py-1.5 rounded-xl flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                  style={{
+                    color: active ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  <Icon size={12.5} />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* ===================== 子模式 C：并入复盘栏的 AI 复盘 ===================== */}
-      {subMode === 'ai' && (
-        <AiReviewView
-          key={`inner_ai_${selectedDate}_${aiScopeTarget}`}
-          transactions={transactions}
-          categories={categories}
-          accounts={accounts}
-          settings={settings}
-          aiConfig={aiConfig}
-          aiReviews={aiReviews}
-          initialDateKey={selectedDate}
-          initialScope={aiScopeTarget}
-          onUpdateAiConfig={onUpdateAiConfig}
-          onSaveAiReview={onSaveAiReview}
-          onDeleteAiReview={onDeleteAiReview}
-          onNotify={onNotify}
-        />
-      )}
-
-      {/* ===================== 子模式 B：时光日历（收支 · 日记 · 过去足迹 / 未来行程闹钟） ===================== */}
-      {subMode === 'overview' && (
-        <div className="space-y-3.5">
-          <div className="neon-card-accent p-3.5">
+      {/* ===================== 栏位 1：时光日历（含子视图：当日详盘） ===================== */}
+      {subMode === 'overview' && !detailOpen && (
+        <div key="sub_overview" className="motion-panel space-y-3">
+          <div className="neon-card-accent p-2.5">
             <HolidayCalendar
               year={calendarYear}
               month={calendarMonth}
@@ -271,9 +316,11 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               transactions={transactions}
               aiReviews={aiReviews}
               dailyNotes={dailyNotes}
+              diaryEntries={diaryEntries}
               schedules={schedules}
               currencySymbol={settings.currencySymbol}
               dailyBudget={settings.dailyBudget}
+              resetSignal={resetSignal}
               onChangeMonth={(y, m) => {
                 setCalendarYear(y);
                 setCalendarMonth(m);
@@ -285,7 +332,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             />
           </div>
 
-          {/* 选中日期的三合一时光手账卡：🗓️ 行程  |  📖 日记  |  💰 收支 */}
+          {/* 选中日期三合一轻卡：🗓️ 行程/足迹 | 📝 随记 | 💰 收支 */}
           <div className="neon-card p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 flex-wrap min-w-0">
@@ -327,7 +374,11 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setSubMode('daily')}
+                onClick={() => {
+                  hapticLight();
+                  setTxListOpen(false);
+                  setDetailOpen(true);
+                }}
                 className="text-[11px] font-semibold flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
                 style={{ color: 'var(--neon-primary)' }}
               >
@@ -336,24 +387,37 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               </button>
             </div>
 
-            {/* 三栏紧凑切换：行程 / 日记 / 收支 */}
             {(() => {
               const daySchedCount = schedules.filter((s) => s.dateKey === selectedDate).length;
-              const hasDiaryText = Boolean(
-                existingNote.reflection?.trim() || existingNote.diaryTitle?.trim()
+              const hasQuickNoteText = Boolean(
+                existingNote.reflection?.trim() ||
+                  existingNote.diaryTitle?.trim() ||
+                  (existingNote.diaryTags && existingNote.diaryTags.length > 0)
               );
+              const dayTabIdx =
+                calendarDayTab === 'schedule' ? 0 : calendarDayTab === 'note' ? 1 : 2;
               return (
                 <div
-                  className="grid grid-cols-3 p-1 rounded-xl gap-1 text-[11.5px] font-semibold"
+                  className="relative grid grid-cols-3 p-1 rounded-xl text-[11.5px] font-semibold"
                   style={{ background: 'var(--bg-input)' }}
                 >
+                  <div
+                    className="seg-indicator absolute top-1 bottom-1 left-1 rounded-lg pointer-events-none shadow-sm"
+                    style={{
+                      width: 'calc((100% - 8px) / 3)',
+                      transform: `translateX(${dayTabIdx * 100}%)`,
+                      background: 'var(--bg-card-solid)',
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => setCalendarDayTab('schedule')}
-                    className="py-1.5 rounded-lg cursor-pointer transition-all"
+                    className="relative z-10 py-1.5 rounded-lg cursor-pointer transition-colors"
                     style={{
-                      background: calendarDayTab === 'schedule' ? 'var(--bg-card-solid)' : 'transparent',
-                      color: calendarDayTab === 'schedule' ? 'var(--neon-primary)' : 'var(--text-secondary)',
+                      color:
+                        calendarDayTab === 'schedule'
+                          ? 'var(--neon-primary)'
+                          : 'var(--text-secondary)',
                     }}
                   >
                     🗓️ {selectedDate < todayKey ? '足迹' : '行程'}
@@ -361,22 +425,23 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCalendarDayTab('diary')}
-                    className="py-1.5 rounded-lg cursor-pointer transition-all"
+                    onClick={() => setCalendarDayTab('note')}
+                    className="relative z-10 py-1.5 rounded-lg cursor-pointer transition-colors"
                     style={{
-                      background: calendarDayTab === 'diary' ? 'var(--bg-card-solid)' : 'transparent',
-                      color: calendarDayTab === 'diary' ? '#059669' : 'var(--text-secondary)',
+                      color: calendarDayTab === 'note' ? '#059669' : 'var(--text-secondary)',
                     }}
                   >
-                    📖 日记{hasDiaryText ? ' · 已写' : ''}
+                    📝 随记{hasQuickNoteText ? ' · 已写' : ''}
                   </button>
                   <button
                     type="button"
                     onClick={() => setCalendarDayTab('finance')}
-                    className="py-1.5 rounded-lg cursor-pointer transition-all"
+                    className="relative z-10 py-1.5 rounded-lg cursor-pointer transition-colors"
                     style={{
-                      background: calendarDayTab === 'finance' ? 'var(--bg-card-solid)' : 'transparent',
-                      color: calendarDayTab === 'finance' ? 'var(--neon-secondary)' : 'var(--text-secondary)',
+                      color:
+                        calendarDayTab === 'finance'
+                          ? 'var(--neon-secondary)'
+                          : 'var(--text-secondary)',
                     }}
                   >
                     💰 收支({report.txCount})
@@ -385,183 +450,225 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               );
             })()}
 
-            {calendarDayTab === 'schedule' && (
-              <CalendarDaySchedulePanel
-                key={`sched_${selectedDate}`}
-                dateKey={selectedDate}
-                schedules={schedules}
-                onAddSchedule={onAddSchedule}
-                onToggleSchedule={onToggleSchedule}
-                onDeleteSchedule={onDeleteSchedule}
-              />
-            )}
+            <div key={`${calendarDayTab}_${selectedDate}`} className="motion-panel">
+              {calendarDayTab === 'schedule' && (
+                <CalendarDaySchedulePanel
+                  key={`sched_${selectedDate}`}
+                  dateKey={selectedDate}
+                  schedules={schedules}
+                  resetSignal={resetSignal}
+                  onAddSchedule={onAddSchedule}
+                  onToggleSchedule={onToggleSchedule}
+                  onDeleteSchedule={onDeleteSchedule}
+                />
+              )}
 
-            {calendarDayTab === 'diary' && (
-              <CalendarDayDiaryPanel
-                key={`diary_${selectedDate}`}
-                dateKey={selectedDate}
-                note={existingNote}
-                onSaveNote={onSaveDailyNote}
-              />
-            )}
+              {calendarDayTab === 'note' && (
+                <CalendarDayDiaryPanel
+                  key={`note_${selectedDate}`}
+                  dateKey={selectedDate}
+                  note={existingNote}
+                  allNotes={dailyNotes}
+                  dayTransactions={report.dayTransactions}
+                  daySchedules={schedules.filter((s) => s.dateKey === selectedDate)}
+                  currencySymbol={settings.currencySymbol}
+                  onSaveNote={onSaveDailyNote}
+                  onDeleteNote={onDeleteDailyNote}
+                  onJumpToDate={handleSelectDateSync}
+                  onNotify={onNotify}
+                />
+              )}
 
-            {calendarDayTab === 'finance' && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-3 gap-2 text-xs">
-                  <div className="p-2.5 rounded-xl" style={{ background: 'var(--bg-input)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      当日支出
+              {calendarDayTab === 'finance' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="p-2.5 rounded-xl" style={{ background: 'var(--bg-input)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        当日支出
+                      </div>
+                      <div
+                        className="font-bold tabular-nums mt-0.5"
+                        style={{ color: 'var(--neon-expense)' }}
+                      >
+                        -{settings.currencySymbol}
+                        {report.expenseTotal.toFixed(2)}
+                      </div>
                     </div>
-                    <div className="font-bold tabular-nums mt-0.5" style={{ color: 'var(--neon-expense)' }}>
-                      -{settings.currencySymbol}
-                      {report.expenseTotal.toFixed(2)}
+                    <div className="p-2.5 rounded-xl" style={{ background: 'var(--bg-input)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        当日收入
+                      </div>
+                      <div
+                        className="font-bold tabular-nums mt-0.5"
+                        style={{ color: 'var(--neon-income)' }}
+                      >
+                        +{settings.currencySymbol}
+                        {report.incomeTotal.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-xl" style={{ background: 'var(--bg-input)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        当日盈亏
+                      </div>
+                      <div
+                        className="font-bold tabular-nums mt-0.5"
+                        style={{
+                          color: report.netTotal >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
+                        }}
+                      >
+                        {report.netTotal >= 0 ? '+' : ''}
+                        {settings.currencySymbol}
+                        {report.netTotal.toFixed(2)}
+                      </div>
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-xl" style={{ background: 'var(--bg-input)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      当日收入
-                    </div>
-                    <div className="font-bold tabular-nums mt-0.5" style={{ color: 'var(--neon-income)' }}>
-                      +{settings.currencySymbol}
-                      {report.incomeTotal.toFixed(2)}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-xl" style={{ background: 'var(--bg-input)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      当日盈亏
-                    </div>
+
+                  {savedDayAi ? (
                     <div
-                      className="font-bold tabular-nums mt-0.5"
+                      className="p-3 rounded-2xl space-y-1.5"
                       style={{
-                        color: report.netTotal >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
+                        background: 'color-mix(in srgb, var(--neon-secondary) 8%, var(--bg-input))',
+                        border:
+                          '1px solid color-mix(in srgb, var(--neon-secondary) 36%, transparent)',
                       }}
                     >
-                      {report.netTotal >= 0 ? '+' : ''}
-                      {settings.currencySymbol}
-                      {report.netTotal.toFixed(2)}
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span
+                          className="font-semibold flex items-center gap-1.5"
+                          style={{ color: 'var(--neon-secondary)' }}
+                        >
+                          <Bot size={14} />
+                          当日 AI 复盘（{savedDayAi.model}）
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => jumpToInnerAi(selectedDate, 'daily')}
+                          className="text-[11px] cursor-pointer whitespace-nowrap"
+                          style={{ color: 'var(--neon-primary)' }}
+                        >
+                          重新生成
+                        </button>
+                      </div>
+                      <div
+                        className="text-xs leading-relaxed whitespace-pre-wrap"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {savedDayAi.content}
+                      </div>
                     </div>
-                  </div>
-                </div>
-
-                {savedDayAi ? (
-                  <div
-                    className="p-3 rounded-2xl space-y-1.5"
-                    style={{
-                      background: 'color-mix(in srgb, var(--neon-secondary) 8%, var(--bg-input))',
-                      border: '1px solid color-mix(in srgb, var(--neon-secondary) 36%, transparent)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between text-xs gap-2">
-                      <span className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--neon-secondary)' }}>
-                        <Bot size={14} />
-                        当日 AI 复盘（{savedDayAi.model}）
+                  ) : (
+                    <div
+                      className="p-3 rounded-2xl flex items-center justify-between gap-2"
+                      style={{
+                        background: 'var(--bg-input)',
+                        border: '1px dashed var(--border-subtle)',
+                      }}
+                    >
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {selectedDate} 尚未生成 AI 复盘
                       </span>
                       <button
                         type="button"
                         onClick={() => jumpToInnerAi(selectedDate, 'daily')}
-                        className="text-[11px] cursor-pointer whitespace-nowrap"
-                        style={{ color: 'var(--neon-primary)' }}
+                        className="px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                        style={{
+                          background: 'color-mix(in srgb, var(--neon-primary) 15%, transparent)',
+                          color: 'var(--neon-primary)',
+                        }}
                       >
-                        重新生成
+                        <Bot size={12} />
+                        去 AI 复盘
                       </button>
                     </div>
+                  )}
+
+                  {savedMonthAi && (
                     <div
-                      className="text-xs leading-relaxed whitespace-pre-wrap"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {savedDayAi.content}
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    className="p-3 rounded-2xl flex items-center justify-between gap-2"
-                    style={{
-                      background: 'var(--bg-input)',
-                      border: '1px dashed var(--border-subtle)',
-                    }}
-                  >
-                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {selectedDate} 尚未生成 AI 复盘
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => jumpToInnerAi(selectedDate, 'daily')}
-                      className="px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                      className="p-3 rounded-2xl space-y-1.5"
                       style={{
-                        background: 'color-mix(in srgb, var(--neon-primary) 15%, transparent)',
-                        color: 'var(--neon-primary)',
+                        background: 'color-mix(in srgb, var(--neon-primary) 8%, var(--bg-input))',
+                        border: '1px solid var(--border-strong)',
                       }}
                     >
-                      <Bot size={12} />
-                      去 AI 复盘
-                    </button>
-                  </div>
-                )}
-
-                {savedMonthAi && (
-                  <div
-                    className="p-3 rounded-2xl space-y-1.5"
-                    style={{
-                      background: 'color-mix(in srgb, var(--neon-primary) 8%, var(--bg-input))',
-                      border: '1px solid var(--border-strong)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between text-xs gap-2">
-                      <span className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--neon-primary)' }}>
-                        <Sparkles size={14} />
-                        {selectedMonthKey} 月度 AI 复盘
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => jumpToInnerAi(selectedDate, 'monthly')}
-                        className="text-[11px] cursor-pointer whitespace-nowrap"
-                        style={{ color: 'var(--neon-secondary)' }}
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span
+                          className="font-semibold flex items-center gap-1.5"
+                          style={{ color: 'var(--neon-primary)' }}
+                        >
+                          <Sparkles size={14} />
+                          {selectedMonthKey} 月度 AI 复盘
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => jumpToInnerAi(selectedDate, 'monthly')}
+                          className="text-[11px] cursor-pointer whitespace-nowrap"
+                          style={{ color: 'var(--neon-secondary)' }}
+                        >
+                          更新
+                        </button>
+                      </div>
+                      <div
+                        className="text-xs leading-relaxed whitespace-pre-wrap"
+                        style={{ color: 'var(--text-primary)' }}
                       >
-                        更新
-                      </button>
+                        {savedMonthAi.content}
+                      </div>
                     </div>
-                    <div
-                      className="text-xs leading-relaxed whitespace-pre-wrap"
-                      style={{ color: 'var(--text-primary)' }}
-                    >
-                      {savedMonthAi.content}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* ===================== 子模式 A：单日深度复盘 ===================== */}
-      {subMode === 'daily' && (
-        <div className="space-y-4">
+      {/* ===================== 当日详盘子视图（已移除消费随记 + 当日收支明细可展开/收起） ===================== */}
+      {subMode === 'overview' && detailOpen && (
+        <div key="sub_detail" className="motion-slide-right space-y-3.5">
           <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setPickerOpen(true)}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
-              style={{
-                background: 'var(--bg-card)',
-                border: '1px solid var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <Calendar size={14} style={{ color: 'var(--neon-primary)' }} />
-              <span className="tabular-nums">{selectedDate}</span>
-              {holiday && (
-                <span
-                  className="px-1.5 py-0.5 rounded-full text-[10px] whitespace-nowrap"
-                  style={{
-                    background: 'color-mix(in srgb, var(--neon-warn) 18%, transparent)',
-                    color: 'var(--neon-warn)',
-                  }}
-                >
-                  {holiday.shortName}
-                </span>
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  hapticLight();
+                  setDetailOpen(false);
+                }}
+                className="px-2.5 py-2 rounded-2xl text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                style={{
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <ArrowLeft size={14} />
+                日历
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
+                style={{
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-strong)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Calendar size={14} style={{ color: 'var(--neon-primary)' }} />
+                <span className="tabular-nums">{selectedDate}</span>
+                {holiday && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-full text-[10px] whitespace-nowrap"
+                    style={{
+                      background: 'color-mix(in srgb, var(--neon-warn) 18%, transparent)',
+                      color: 'var(--neon-warn)',
+                    }}
+                  >
+                    {holiday.shortName}
+                  </span>
+                )}
+              </button>
+            </div>
 
             <button
               type="button"
@@ -574,88 +681,95 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               }}
             >
               <Bot size={14} />
-              {savedDayAi ? '查看/更新 AI' : 'AI 复盘'}
+              {savedDayAi ? '更新 AI' : 'AI 复盘'}
             </button>
           </div>
 
-          <div className="grid grid-cols-7 gap-1.5">
-            {recent7Days.map((d) => {
-              const active = d.key === selectedDate;
-              return (
-                <button
-                  key={d.key}
-                  type="button"
-                  onClick={() => handleSelectDateSync(d.key)}
-                  className="py-2 rounded-2xl flex flex-col items-center gap-1 transition-all cursor-pointer relative"
-                  style={{
-                    background: active
-                      ? 'color-mix(in srgb, var(--neon-primary) 16%, var(--bg-card-solid))'
-                      : 'var(--bg-card)',
-                    border: `1px solid ${
-                      active ? 'var(--neon-primary)' : 'var(--border-subtle)'
-                    }`,
-                  }}
-                >
-                  {d.hasAi && (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full absolute top-1.5 right-1.5"
-                      style={{ backgroundColor: 'var(--neon-secondary)' }}
-                    />
-                  )}
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    {d.week}
-                  </span>
-                  <span
-                    className="text-xs font-bold tabular-nums"
-                    style={{ color: active ? 'var(--neon-primary)' : 'var(--text-primary)' }}
-                  >
-                    {d.dayNum}
-                  </span>
-                  <span
-                    className="w-1.5 h-1.5 rounded-full"
+          {/* 7天快选条 */}
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-7 gap-1.5">
+              {recent7Days.map((d) => {
+                const active = d.key === selectedDate;
+                const dotColor = d.over
+                  ? '#EF4444'
+                  : d.hasHoliday
+                  ? '#F59E0B'
+                  : d.hasExpense
+                  ? '#3B82F6'
+                  : '#10B981';
+                return (
+                  <button
+                    key={d.key}
+                    type="button"
+                    onClick={() => handleSelectDateSync(d.key)}
+                    className="py-1.5 rounded-2xl flex flex-col items-center gap-0.5 transition-all cursor-pointer relative"
                     style={{
-                      backgroundColor: d.hasHoliday
-                        ? 'var(--neon-warn)'
-                        : d.over
-                        ? 'var(--neon-expense)'
-                        : d.hasExpense
-                        ? 'var(--neon-primary)'
-                        : 'var(--neon-income)',
-                      opacity: d.hasExpense || d.hasHoliday || active ? 1 : 0.45,
+                      background: active ? 'var(--neon-primary)' : 'var(--bg-card)',
+                      border: `1px solid ${active ? 'var(--neon-primary)' : 'var(--border-subtle)'}`,
                     }}
-                  />
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="neon-card-accent p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  <span>{selectedDate} 复盘总览</span>
-                  {holiday && (
+                  >
+                    {d.hasAi && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full absolute top-1 right-1"
+                        style={{ backgroundColor: active ? 'var(--on-neon-primary)' : '#8B5CF6' }}
+                      />
+                    )}
                     <span
-                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                      className="text-[9.5px]"
                       style={{
-                        background: 'color-mix(in srgb, var(--neon-warn) 16%, transparent)',
-                        color: 'var(--neon-warn)',
+                        color: active ? 'var(--on-neon-primary)' : 'var(--text-muted)',
+                        opacity: active ? 0.85 : 1,
                       }}
                     >
-                      <PartyPopper size={10} />
-                      {holiday.fullName}
+                      {d.week}
                     </span>
-                  )}
-                </div>
-                <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  共 {report.txCount} 笔交易 · 日预算 {settings.currencySymbol}
+                    <span
+                      className="text-xs font-bold tabular-nums"
+                      style={{ color: active ? 'var(--on-neon-primary)' : 'var(--text-primary)' }}
+                    >
+                      {d.dayNum}
+                    </span>
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{
+                        backgroundColor: dotColor,
+                        boxShadow: active ? '0 0 0 1.5px rgba(255,255,255,0.85)' : 'none',
+                      }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 每日总览主卡 */}
+          <div key={`daily_card_${selectedDate}`} className="motion-panel neon-card-accent p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <span className="text-xs font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  {selectedDate}
+                </span>
+                {holiday && (
+                  <span
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold"
+                    style={{
+                      background: 'color-mix(in srgb, #F59E0B 18%, transparent)',
+                      color: '#D97706',
+                    }}
+                  >
+                    <PartyPopper size={9} />
+                    {holiday.shortName}
+                  </span>
+                )}
+                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  {report.txCount}笔 · 预算{settings.currencySymbol}
                   {settings.dailyBudget}
-                </div>
+                </span>
               </div>
               <span
-                className="px-3 py-1 rounded-full text-xs font-semibold shrink-0 whitespace-nowrap"
+                className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold shrink-0 whitespace-nowrap"
                 style={{
-                  background: `color-mix(in srgb, ${badgeColor} 16%, transparent)`,
+                  background: `color-mix(in srgb, ${badgeColor} 14%, transparent)`,
                   color: badgeColor,
                   border: `1px solid ${badgeColor}`,
                 }}
@@ -664,98 +778,79 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 pt-1">
-              <div className="p-3 rounded-2xl" style={{ background: 'var(--bg-input)' }}>
-                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  当日支出
+            <div className="grid grid-cols-3 rounded-xl py-2 px-1" style={{ background: 'var(--bg-input)' }}>
+              <div className="text-center px-1">
+                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  支出
                 </div>
                 <div
-                  className="text-base font-bold tabular-nums mt-1"
+                  className="text-sm font-bold tabular-nums mt-0.5 truncate"
                   style={{ color: 'var(--neon-expense)' }}
                 >
                   -{settings.currencySymbol}
-                  {report.expenseTotal.toFixed(2)}
+                  {report.expenseTotal.toFixed(1)}
                 </div>
               </div>
-              <div className="p-3 rounded-2xl" style={{ background: 'var(--bg-input)' }}>
-                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  当日收入
+              <div
+                className="text-center px-1"
+                style={{
+                  borderLeft: '1px solid var(--border-subtle)',
+                  borderRight: '1px solid var(--border-subtle)',
+                }}
+              >
+                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  收入
                 </div>
                 <div
-                  className="text-base font-bold tabular-nums mt-1"
+                  className="text-sm font-bold tabular-nums mt-0.5 truncate"
                   style={{ color: 'var(--neon-income)' }}
                 >
                   +{settings.currencySymbol}
-                  {report.incomeTotal.toFixed(2)}
+                  {report.incomeTotal.toFixed(1)}
                 </div>
               </div>
-              <div className="p-3 rounded-2xl" style={{ background: 'var(--bg-input)' }}>
-                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  当日盈亏
+              <div className="text-center px-1">
+                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                  盈亏
                 </div>
                 <div
-                  className="text-base font-bold tabular-nums mt-1"
+                  className="text-sm font-bold tabular-nums mt-0.5 truncate"
                   style={{
                     color: report.netTotal >= 0 ? 'var(--neon-income)' : 'var(--text-primary)',
                   }}
                 >
                   {report.netTotal >= 0 ? '+' : ''}
                   {settings.currencySymbol}
-                  {report.netTotal.toFixed(2)}
+                  {report.netTotal.toFixed(1)}
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div
-                className="p-3 rounded-2xl flex items-center gap-2.5"
-                style={{
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border-subtle)',
-                }}
-              >
+            <div className="flex items-center justify-between gap-2 text-[11px] px-1">
+              <div className="flex items-center gap-1.5 min-w-0">
                 {report.vsAvgPercent > 0 ? (
-                  <TrendingUp size={16} style={{ color: 'var(--neon-expense)' }} />
+                  <TrendingUp size={13} style={{ color: 'var(--neon-expense)' }} />
                 ) : (
-                  <TrendingDown size={16} style={{ color: 'var(--neon-income)' }} />
+                  <TrendingDown size={13} style={{ color: 'var(--neon-income)' }} />
                 )}
-                <div>
-                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    对比近7日日均
-                  </div>
-                  <div className="font-semibold tabular-nums mt-0.5" style={{ color: 'var(--text-primary)' }}>
-                    {report.avg7DayExpense > 0
-                      ? `${report.vsAvgPercent > 0 ? '+' : ''}${report.vsAvgPercent}%`
-                      : '数据积累中'}
-                  </div>
-                </div>
+                <span style={{ color: 'var(--text-muted)' }}>较7日均</span>
+                <span className="font-bold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                  {report.avg7DayExpense > 0
+                    ? `${report.vsAvgPercent > 0 ? '+' : ''}${report.vsAvgPercent}%`
+                    : '积累中'}
+                </span>
               </div>
-
-              <div
-                className="p-3 rounded-2xl flex items-center gap-2.5"
-                style={{
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border-subtle)',
-                }}
-              >
-                <Activity size={16} style={{ color: 'var(--neon-primary)' }} />
-                <div>
-                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    高频消费时段
-                  </div>
-                  <div className="font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
-                    {report.peakPeriod}
-                  </div>
-                </div>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Activity size={13} style={{ color: 'var(--neon-primary)' }} />
+                <span style={{ color: 'var(--text-muted)' }}>高频</span>
+                <span className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {report.peakPeriod}
+                </span>
               </div>
             </div>
 
-            {/* 合并进主卡底部的离线复盘精炼点评（消灭重复小卡片） */}
             {(holiday || report.insights.length > 0) && (
-              <div
-                className="pt-3 space-y-1.5"
-                style={{ borderTop: '1px solid var(--border-subtle)' }}
-              >
+              <div className="pt-2 space-y-1" style={{ borderTop: '1px solid var(--border-subtle)' }}>
                 {holiday && (
                   <div
                     className="text-[11.5px] leading-relaxed pl-3 relative"
@@ -785,7 +880,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             )}
           </div>
 
-          {/* 可一键折叠的 AI 复盘存档 */}
+          {/* 可折叠 AI 复盘存档 */}
           {savedDayAi && (
             <div
               className="neon-card overflow-hidden"
@@ -807,13 +902,18 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                     {savedDayAi.model}
                   </span>
                 </div>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {aiNoteOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                </span>
+                <ChevronDown
+                  size={15}
+                  className="transition-transform duration-200 shrink-0"
+                  style={{
+                    color: 'var(--text-muted)',
+                    transform: aiNoteOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                  }}
+                />
               </button>
               {aiNoteOpen && (
                 <div
-                  className="px-3.5 pb-3.5 pt-2 text-xs leading-relaxed whitespace-pre-wrap"
+                  className="motion-expand px-3.5 pb-3.5 pt-2 text-xs leading-relaxed whitespace-pre-wrap"
                   style={{
                     color: 'var(--text-secondary)',
                     borderTop: '1px solid var(--border-subtle)',
@@ -825,185 +925,177 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             </div>
           )}
 
-          {/* 默认收起的「今日消费反思随记」（平时占 1 行，点开记随笔与心情） */}
+          {/* 当日收支明细（支持一键展开/收起；切走再回来自动收起） */}
           <div className="neon-card overflow-hidden">
             <button
               type="button"
-              onClick={() => setDiaryOpen((v) => !v)}
+              onClick={() => {
+                hapticLight();
+                setTxListOpen((v) => !v);
+              }}
               className="w-full p-3.5 flex items-center justify-between gap-2 text-left cursor-pointer"
             >
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <BookMarked size={15} className="shrink-0" style={{ color: 'var(--neon-secondary)' }} />
-                <span className="text-xs font-semibold shrink-0" style={{ color: 'var(--text-primary)' }}>
-                  消费随记
-                </span>
-                {(() => {
-                  const curMood = MOOD_OPTIONS.find((m) => m.id === existingNote.mood);
-                  return curMood ? (
-                    <span
-                      className="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
-                      style={{ background: `${curMood.color}1F`, color: curMood.color }}
-                    >
-                      {curMood.label}
-                    </span>
-                  ) : null;
-                })()}
-                <span className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  {existingNote.reflection.trim() || '点此记录今日心情与复盘随笔'}
+              <div className="flex items-center gap-2 min-w-0">
+                <Flame size={15} className="shrink-0" style={{ color: 'var(--neon-expense)' }} />
+                <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  当日收支明细 ({report.dayTransactions.length})
                 </span>
               </div>
-              <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
-                {diaryOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-              </span>
-            </button>
-
-            {diaryOpen && (
-              <div
-                className="px-3.5 pb-3.5 pt-2.5 space-y-2.5"
-                style={{ borderTop: '1px solid var(--border-subtle)' }}
-              >
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {MOOD_OPTIONS.map((m) => {
-                    const active = existingNote.mood === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() =>
-                          onSaveDailyNote({
-                            ...existingNote,
-                            dateKey: selectedDate,
-                            mood: m.id,
-                            updatedAt: Date.now(),
-                          })
-                        }
-                        className="px-3 py-1 rounded-full text-[11px] font-medium cursor-pointer"
-                        style={{
-                          background: active ? `${m.color}22` : 'var(--bg-input)',
-                          color: active ? m.color : 'var(--text-secondary)',
-                          border: `1px solid ${active ? m.color : 'var(--border-subtle)'}`,
-                        }}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <textarea
-                  rows={3}
-                  value={existingNote.reflection}
-                  onChange={(e) =>
-                    onSaveDailyNote({
-                      ...existingNote,
-                      dateKey: selectedDate,
-                      reflection: e.target.value,
-                      updatedAt: Date.now(),
-                    })
-                  }
-                  placeholder="写一句今天的复盘：哪笔钱花得最值？哪笔下次可以省下？"
-                  className="w-full p-3 rounded-2xl text-xs leading-relaxed outline-none resize-none"
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                  {txListOpen ? '收起' : '展开查看'}
+                </span>
+                <ChevronDown
+                  size={15}
+                  className="transition-transform duration-200"
                   style={{
-                    background: 'var(--bg-input)',
-                    color: 'var(--text-primary)',
-                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-muted)',
+                    transform: txListOpen ? 'rotate(180deg)' : 'rotate(0deg)',
                   }}
                 />
               </div>
-            )}
-          </div>
+            </button>
 
-          <div className="neon-card p-4 space-y-3">
-            <div className="flex items-center gap-2">
-              <Flame size={15} style={{ color: 'var(--neon-expense)' }} />
-              <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                当日收支明细 ({report.dayTransactions.length})
-              </span>
-            </div>
-
-            {report.dayTransactions.length === 0 ? (
-              <div className="py-5 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                这一天没有任何交易流水
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {report.dayTransactions.map((tx) => {
-                  const cat = categories.find((c) => c.id === tx.categoryId);
-                  const canJumpSms = tx.source === 'sms' || Boolean(tx.smsSender);
-                  return (
-                    <div
-                      key={tx.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => onEditTransaction(tx)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') onEditTransaction(tx);
-                      }}
-                      className="w-full flex items-center justify-between gap-2 p-2.5 rounded-2xl text-left cursor-pointer"
-                      style={{
-                        background: 'var(--bg-input)',
-                        border: '1px solid var(--border-subtle)',
-                      }}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <IconBadge
-                          icon={cat?.icon || 'Tag'}
-                          color={cat?.color || '#4F46E5'}
-                          size={15}
-                          boxSize={34}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                            {tx.merchant || cat?.name}
-                          </div>
-                          <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                            {new Date(tx.timestamp).toTimeString().slice(0, 5)} · {cat?.name}
-                            {tx.note ? ` · ${tx.note}` : ''}
+            {txListOpen && (
+              <div
+                className="motion-expand px-3.5 pb-3.5 pt-2.5 space-y-2"
+                style={{ borderTop: '1px solid var(--border-subtle)' }}
+              >
+                {report.dayTransactions.length === 0 ? (
+                  <div className="py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                    这一天没有任何交易流水
+                  </div>
+                ) : (
+                  report.dayTransactions.map((tx) => {
+                    const cat = categories.find((c) => c.id === tx.categoryId);
+                    const canJumpSms = tx.source === 'sms' || Boolean(tx.smsSender);
+                    return (
+                      <div
+                        key={tx.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onEditTransaction(tx)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') onEditTransaction(tx);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 p-2.5 rounded-2xl text-left cursor-pointer"
+                        style={{
+                          background: 'var(--bg-input)',
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <IconBadge
+                            icon={cat?.icon || 'Tag'}
+                            color={cat?.color || '#4F46E5'}
+                            size={15}
+                            boxSize={34}
+                          />
+                          <div className="min-w-0">
+                            <div
+                              className="text-xs font-medium truncate"
+                              style={{ color: 'var(--text-primary)' }}
+                            >
+                              {tx.merchant || cat?.name}
+                            </div>
+                            <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {new Date(tx.timestamp).toTimeString().slice(0, 5)} · {cat?.name}
+                              {tx.note ? ` · ${tx.note}` : ''}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {canJumpSms && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void openSourceSmsNative({
-                                sender: tx.smsSender,
-                                threadId: tx.smsThreadId,
-                                rawText: tx.rawText,
-                                timestamp: tx.timestamp,
-                              });
-                            }}
-                            className="px-2 py-0.5 rounded-lg text-[10px] font-semibold cursor-pointer active:scale-95 transition-transform whitespace-nowrap"
+                        <div className="flex items-center gap-2 shrink-0">
+                          {canJumpSms && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void openSourceSmsNative({
+                                  sender: tx.smsSender,
+                                  threadId: tx.smsThreadId,
+                                  rawText: tx.rawText,
+                                  timestamp: tx.timestamp,
+                                });
+                              }}
+                              className="px-2 py-0.5 rounded-lg text-[10px] font-semibold cursor-pointer active:scale-95 transition-transform whitespace-nowrap"
+                              style={{
+                                background: 'color-mix(in srgb, #0EA5E9 14%, transparent)',
+                                color: '#0284C7',
+                                border: '1px solid color-mix(in srgb, #0EA5E9 32%, transparent)',
+                              }}
+                            >
+                              原短信
+                            </button>
+                          )}
+                          <div
+                            className="text-xs font-bold tabular-nums"
                             style={{
-                              background: 'color-mix(in srgb, #0EA5E9 14%, transparent)',
-                              color: '#0284C7',
-                              border: '1px solid color-mix(in srgb, #0EA5E9 32%, transparent)',
+                              color:
+                                tx.type === 'income'
+                                  ? 'var(--neon-income)'
+                                  : 'var(--neon-expense)',
                             }}
                           >
-                            原短信
-                          </button>
-                        )}
-                        <div
-                          className="text-xs font-bold tabular-nums"
-                          style={{
-                            color:
-                              tx.type === 'income' ? 'var(--neon-income)' : 'var(--neon-expense)',
-                          }}
-                        >
-                          {tx.type === 'income' ? '+' : '-'}
-                          {settings.currencySymbol}
-                          {tx.amount.toFixed(2)}
+                            {tx.type === 'income' ? '+' : '-'}
+                            {settings.currencySymbol}
+                            {tx.amount.toFixed(2)}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             )}
           </div>
         </div>
+      )}
+
+      {/* ===================== 栏位 2：AI 复盘（从曲线页正式迁回日历！） ===================== */}
+      {subMode === 'ai' && (
+        <div key="sub_ai" className="motion-panel">
+          <AiReviewView
+            key={`review_ai_${aiTarget.dateKey}_${aiTarget.scope}_${aiTarget.nonce}`}
+            transactions={transactions}
+            categories={categories}
+            accounts={accounts}
+            settings={settings}
+            aiConfig={aiConfig}
+            aiReviews={aiReviews}
+            initialDateKey={aiTarget.dateKey}
+            initialScope={aiTarget.scope}
+            resetSignal={resetSignal}
+            onUpdateAiConfig={onUpdateAiConfig}
+            onSaveAiReview={onSaveAiReview}
+            onDeleteAiReview={onDeleteAiReview}
+            onNotify={onNotify}
+          />
+        </div>
+      )}
+
+      {/* ===================== 栏位 3：独立手绘水彩绘本日记系统 ===================== */}
+      {subMode === 'diary' && (
+        <WatercolorDiaryStudio
+          key="sub_diary"
+          selectedDate={selectedDate}
+          diaryEntries={diaryEntries}
+          dailyNotes={dailyNotes}
+          transactions={transactions}
+          schedules={schedules}
+          aiReviews={aiReviews}
+          currencySymbol={settings.currencySymbol}
+          dailyBudget={settings.dailyBudget}
+          defaultFontStyle={settings.diaryFontId}
+          customDiaryTags={settings.customDiaryTags}
+          resetSignal={resetSignal}
+          onSelectDate={handleSelectDateSync}
+          onSaveDiaryEntry={onSaveDiaryEntry}
+          onDeleteDiaryEntry={onDeleteDiaryEntry}
+          onChangeDefaultFont={onUpdateDiaryFont}
+          onAddCustomTag={onAddCustomDiaryTag}
+          onRemoveCustomTag={onRemoveCustomDiaryTag}
+          onNotify={onNotify}
+        />
       )}
 
       <DatePickerModal
@@ -1011,6 +1103,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         selectedDate={selectedDate}
         transactions={transactions}
         aiReviews={aiReviews}
+        dailyNotes={dailyNotes}
+        schedules={schedules}
         currencySymbol={settings.currencySymbol}
         dailyBudget={settings.dailyBudget}
         onSelect={handleSelectDateSync}

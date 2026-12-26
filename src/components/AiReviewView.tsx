@@ -1,10 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bot,
   Calendar,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Copy,
   Eye,
   EyeOff,
@@ -39,6 +38,7 @@ import {
 import { formatDateKey } from '../services/reviewEngine';
 import { getHolidayInfo } from '../data/holidays';
 import { DatePickerModal } from './DatePickerModal';
+import { SafeDeleteModal } from './SafeDeleteModal';
 
 interface AiReviewViewProps {
   transactions: Transaction[];
@@ -49,6 +49,7 @@ interface AiReviewViewProps {
   aiReviews: Record<string, SavedAiReview>;
   initialDateKey?: string;
   initialScope?: 'daily' | 'monthly';
+  resetSignal?: number;
   onUpdateAiConfig: (patch: Partial<AiConfig>) => void;
   onSaveAiReview: (review: SavedAiReview) => void;
   onDeleteAiReview: (key: string) => void;
@@ -64,6 +65,7 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
   aiReviews,
   initialDateKey,
   initialScope,
+  resetSignal = 0,
   onUpdateAiConfig,
   onSaveAiReview,
   onDeleteAiReview,
@@ -73,15 +75,34 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>(
     initialDateKey || formatDateKey(Date.now())
   );
+
+  useEffect(() => {
+    if (initialScope) setScope(initialScope);
+  }, [initialScope]);
+
+  useEffect(() => {
+    if (initialDateKey) setSelectedDate(initialDateKey);
+  }, [initialDateKey]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [configExpanded, setConfigExpanded] = useState(!aiConfig.apiKey);
   const [showGuideSteps, setShowGuideSteps] = useState(!aiConfig.apiKey);
   const [showAdvanced, setShowAdvanced] = useState(aiConfig.provider === 'custom');
+
+  // 切离当前主栏位返回时，自动收起配置展开区、引导步骤与日期选择弹窗
+  useEffect(() => {
+    if (resetSignal > 0) {
+      setPickerOpen(false);
+      setShowGuideSteps(false);
+      setShowAdvanced(false);
+      if (aiConfig.apiKey) setConfigExpanded(false);
+    }
+  }, [resetSignal, aiConfig.apiKey]);
   const [userFocus, setUserFocus] = useState('');
   const [loading, setLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
 
   const activeKey = scope === 'daily' ? selectedDate : selectedDate.slice(0, 7);
   const activePreset =
@@ -253,15 +274,18 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
               </div>
             </div>
           </div>
-          {configExpanded ? (
-            <ChevronUp size={16} style={{ color: 'var(--text-muted)' }} />
-          ) : (
-            <ChevronDown size={16} style={{ color: 'var(--text-muted)' }} />
-          )}
+          <ChevronDown
+            size={16}
+            className="transition-transform duration-200 shrink-0"
+            style={{
+              color: 'var(--text-muted)',
+              transform: configExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
+            }}
+          />
         </button>
 
         {configExpanded && (
-          <div className="space-y-3.5 pt-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="motion-expand space-y-3.5 pt-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             {/* 免费小白专区 */}
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--neon-income)' }}>
@@ -455,7 +479,7 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
               </button>
 
               {showAdvanced && (
-                <div className="mt-2.5 space-y-2.5 p-3 rounded-xl" style={{ background: 'var(--bg-input)' }}>
+                <div className="motion-expand mt-2.5 space-y-2.5 p-3 rounded-xl" style={{ background: 'var(--bg-input)' }}>
                   <div className="space-y-1.5">
                     <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                       切换模型名称
@@ -514,15 +538,30 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
       {/* 2. 复盘生成控制台 */}
       <div className="neon-card-accent p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+          <div
+            className="relative grid grid-cols-2 p-0.5 rounded-full text-xs font-semibold"
+            style={{
+              background: 'var(--bg-input)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div
+              className="seg-indicator absolute top-0.5 bottom-0.5 left-0.5 rounded-full pointer-events-none"
+              style={{
+                width: 'calc((100% - 4px) / 2)',
+                transform: `translateX(${scope === 'daily' ? 0 : 100}%)`,
+                background: 'var(--neon-primary)',
+              }}
+            />
             {(['daily', 'monthly'] as const).map((s) => (
               <button
                 key={s}
                 type="button"
                 onClick={() => setScope(s)}
-                className={`px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                  scope === s ? 'neon-pill neon-pill-active' : 'neon-pill'
-                }`}
+                className="relative z-10 px-3 py-1.5 rounded-full transition-colors cursor-pointer whitespace-nowrap"
+                style={{
+                  color: scope === s ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+                }}
               >
                 {s === 'daily' ? '单日 AI 复盘' : '整月 AI 复盘'}
               </button>
@@ -647,10 +686,7 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => {
-                onDeleteAiReview(currentSaved.dateKey);
-                onNotify('已删除该条 AI 复盘存档');
-              }}
+              onClick={() => setPendingDeleteKey(currentSaved.dateKey)}
               className="p-1.5 rounded-lg cursor-pointer"
               style={{ color: 'var(--neon-expense)' }}
             >
@@ -680,7 +716,7 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
             已保存的 AI 复盘档案（{savedHistoryList.length}）
           </span>
           <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-            均可在“复盘 → 总览日历”中回看
+            均可在“日历”中随时回看
           </span>
         </div>
 
@@ -756,6 +792,21 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
         dailyBudget={settings.dailyBudget}
         onSelect={(k) => setSelectedDate(k)}
         onClose={() => setPickerOpen(false)}
+      />
+
+      <SafeDeleteModal
+        open={Boolean(pendingDeleteKey)}
+        title="确定要删除这份 AI 复盘报告吗？"
+        targetSummary={pendingDeleteKey ? `${pendingDeleteKey} AI 复盘存档` : undefined}
+        description="删除后该日期在日历中的 AI 复盘记录将被移除，需重新联网生成。"
+        onCancel={() => setPendingDeleteKey(null)}
+        onConfirm={() => {
+          if (pendingDeleteKey) {
+            onDeleteAiReview(pendingDeleteKey);
+            onNotify('已删除该条 AI 复盘存档');
+          }
+          setPendingDeleteKey(null);
+        }}
       />
     </div>
   );

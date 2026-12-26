@@ -18,6 +18,7 @@ import {
 import { PetAvatar, PetPoseOverride } from './PetAvatar';
 
 interface Pet3DCanvasProps {
+  isActive?: boolean;
   species: PetSpecies;
   mood: PetMoodState;
   poseOverride: PetPoseOverride;
@@ -25,6 +26,8 @@ interface Pet3DCanvasProps {
   accessory: PetAccessoryId;
   roomTheme: PetRoomThemeId;
   level: number;
+  stageHeight?: number;
+  topRightSlot?: React.ReactNode;
   onTap: () => void;
   onRubPet?: () => void;
 }
@@ -276,6 +279,10 @@ function wrapShibaGltfAsRig(gltfScene: THREE.Group): Pet3DRig {
   const leftEar = findByPrefix(['Bone_EarL', 'EarL']);
   const rightEar = findByPrefix(['Bone_EarR', 'EarR']);
   const tailGroup = findByPrefix(['Bone_Tail', 'Tail']);
+  const legFL = findByPrefix(['Bone_LegFL', 'LegFL']);
+  const legFR = findByPrefix(['Bone_LegFR', 'LegFR']);
+  const legBL = findByPrefix(['Bone_LegBL', 'LegBL']);
+  const legBR = findByPrefix(['Bone_LegBR', 'LegBR']);
 
   const mountHeadAnchor = findByPrefix(['MountHead']);
   const mountEyesAnchor = findByPrefix(['MountEyes']);
@@ -352,6 +359,10 @@ function wrapShibaGltfAsRig(gltfScene: THREE.Group): Pet3DRig {
   storeBasePose(leftEar);
   storeBasePose(rightEar);
   storeBasePose(tailGroup);
+  storeBasePose(legFL);
+  storeBasePose(legFR);
+  storeBasePose(legBL);
+  storeBasePose(legBR);
 
   return {
     root,
@@ -362,6 +373,10 @@ function wrapShibaGltfAsRig(gltfScene: THREE.Group): Pet3DRig {
     leftEar,
     rightEar,
     tailGroup,
+    legFL,
+    legFR,
+    legBL,
+    legBR,
     haloRing,
     starOrbitGroup,
     accessoryMountHead,
@@ -373,6 +388,7 @@ function wrapShibaGltfAsRig(gltfScene: THREE.Group): Pet3DRig {
 }
 
 export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
+  isActive = true,
   species,
   mood,
   poseOverride,
@@ -380,11 +396,23 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
   accessory,
   roomTheme,
   level,
+  stageHeight = 224,
+  topRightSlot,
   onTap,
   onRubPet,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const resumeLoopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (isActive) {
+      resumeLoopRef.current?.();
+    }
+  }, [isActive]);
 
   const stateRef = useRef({ mood, poseOverride, level, onTap, onRubPet });
   stateRef.current = { mood, poseOverride, level, onTap, onRubPet };
@@ -568,7 +596,7 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
     }
 
     const width = Math.max(240, container.clientWidth);
-    const height = 266;
+    const height = stageHeight;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
@@ -648,9 +676,12 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
     let nextEarTwitchAt = 3.6;
     let earTwitchTimer = -1;
     let earTwitchSide = 1;
+    let nextPawWaveAt = 4.4;
+    let pawWaveTimer = -1;
+    let pawWaveSide = 1;
     let nextSleepBubbleAt = 0.6;
 
-    // 全骨骼平滑阻尼当前状态（消除动作切换硬跳变，赋予头/耳/尾真实软萌惯性跟动）
+    // 全骨骼平滑阻尼当前状态（消除动作切换硬跳变，赋予头/耳/尾/四肢真实软萌惯性跟动）
     const curPose = {
       rootX: 0,
       rootY: 0,
@@ -670,6 +701,14 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
       earRRz: 0,
       tailRx: 0,
       tailRz: 0,
+      legFLRx: 0,
+      legFLRz: 0,
+      legFRRx: 0,
+      legFRRz: 0,
+      legBLRx: 0,
+      legBLRz: 0,
+      legBRRx: 0,
+      legBRRz: 0,
       eyeScaleY: 1,
     };
 
@@ -682,8 +721,12 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
     };
 
     const animate = (now: number) => {
+      if (!isActiveRef.current) {
+        rafId = 0;
+        return;
+      }
       rafId = window.requestAnimationFrame(animate);
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       elapsedTotal += dt;
 
@@ -737,6 +780,15 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
         let earRRz = 0; // + 向外压低飞机耳
         let tailRx = 0;
         let tailRz = 0; // 左右摇尾巴
+        // 四肢目标旋转（前腿 -rx = 抬起向前挥爪/踩奶；后爪 rx/rz = 蹬踏与舒展）
+        let legFLRx = 0;
+        let legFLRz = 0;
+        let legFRRx = 0;
+        let legFRRz = 0;
+        let legBLRx = 0;
+        let legBLRz = 0;
+        let legBRRx = 0;
+        let legBRRz = 0;
         let eyeScaleY = 1;
 
         // 默认隐藏道具（对应动作开启时显示）
@@ -759,6 +811,11 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
           headRz = 0.12;
           earLRz = -0.32;
           earRRz = 0.32;
+          // 漂浮失重时四只小短腿自然微垂轻摆
+          legFLRx = 0.16 + Math.sin(elapsedTotal * 1.8) * 0.08;
+          legFRRx = 0.16 + Math.sin(elapsedTotal * 1.8 + 0.7) * 0.08;
+          legBLRx = 0.14 + Math.cos(elapsedTotal * 1.6) * 0.06;
+          legBRRx = 0.14 + Math.cos(elapsedTotal * 1.6 + 0.6) * 0.06;
           eyeScaleY = 0.15;
         } else if (isWeak) {
           rootY = rig.baseY - 0.015;
@@ -773,9 +830,14 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
           earLRz = -0.34;
           earRRz = 0.34;
           tailRz = Math.sin(elapsedTotal * 1.2) * 0.06;
+          // 虚弱趴伏：两只前爪软绵绵向前外撇颤抖
+          legFLRx = -0.22;
+          legFRRx = -0.22;
+          legFLRz = 0.16;
+          legFRRz = -0.16;
           eyeScaleY = 0.20;
         } else if (isSleeping) {
-          // 🌙 哄睡打盹态：舒缓压低重心、均匀深呼吸、柔和合眼、耳朵自然轻垂
+          // 🌙 哄睡打盹态：舒缓压低重心、均匀深呼吸、柔和合眼、前爪向前乖巧舒展垫着下巴
           const sleepBreath = Math.sin(elapsedTotal * 1.35);
           scaleX = 1.035 + sleepBreath * 0.016;
           scaleY = 0.92 + sleepBreath * 0.022;
@@ -787,6 +849,12 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
           earLRz = -0.22;
           earRRz = 0.22;
           tailRz = Math.sin(elapsedTotal * 0.8) * 0.04;
+          legFLRx = -0.28 + sleepBreath * 0.03;
+          legFRRx = -0.28 + sleepBreath * 0.03;
+          legFLRz = 0.09;
+          legFRRz = -0.09;
+          legBLRz = 0.08;
+          legBRRz = -0.08;
           eyeScaleY = 0.12;
 
           nextSleepBubbleAt -= dt;
@@ -795,7 +863,7 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
             spawnParticles('sleep', 1, new THREE.Vector3(0.18, 1.25, 0.55));
           }
         } else if (isRubbing || act.kind === 'pet') {
-          // ✋ 温柔抚摸/摸摸头：柔和仰头蹭手心 + 真实后倾飞机耳 + 弯弯笑眼 + 弹性摇尾（告别机械压扁）
+          // ✋ 温柔抚摸/摸摸头：仰头蹭手心 + 飞机耳 + 弯弯笑眼 + 开心左右前爪交替抬起踩奶挥爪！
           if (act.kind === 'pet') {
             act.elapsed += dt;
             if (act.elapsed >= act.nextFxAt && act.elapsed < act.duration - 0.35) {
@@ -824,9 +892,17 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
           earRRz = (0.46 - Math.sin(t * 5.6) * 0.045) * env;
           tailRx = 0.12 * env;
           tailRz = Math.sin(t * 13.5) * 0.50 * env;
+          // 左右小前爪交替萌萌抬起踩奶挥手，后爪轻晃！
+          const knead = Math.sin(t * 6.4);
+          legFLRx = (-0.28 - Math.max(0, knead) * 0.38) * env;
+          legFRRx = (-0.28 - Math.max(0, -knead) * 0.38) * env;
+          legFLRz = (0.08 + Math.max(0, knead) * 0.10) * env;
+          legFRRz = (-0.08 - Math.max(0, -knead) * 0.10) * env;
+          legBLRx = Math.sin(t * 6.4) * 0.10 * env;
+          legBRRx = -Math.sin(t * 6.4) * 0.10 * env;
           eyeScaleY = 1 - 0.78 * env;
         } else if (act.kind === 'feed') {
-          // 🦴 干饭动画：自然弯腰凑近食盆 → 有停顿节奏的咬嚼抬头回味 → 吃完满足轻跳一下
+          // 🦴 干饭动画：自然弯腰凑近食盆 + 前爪扒稳食盆交替小踏步 → 吃完满足轻跳四肢腾空欢呼
           act.elapsed += dt;
           const t = act.elapsed;
           const dur = act.duration;
@@ -846,7 +922,6 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
           if (t < 2.2) {
             const eatT = Math.max(0, t - 0.16);
             const dip = smoothstep(0, 0.28, eatT);
-            // 分节律咬合：0.7s 为一个“低头啃一口 -> 微微抬头嚼两下”自然循环，告别 20Hz 电钻点头
             const bitePhase = (eatT % 0.72) / 0.72;
             const biteDip = bitePhase < 0.48
               ? Math.sin((bitePhase / 0.48) * Math.PI) * 0.14
@@ -862,6 +937,11 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
             earRRz = 0.16 * dip - biteDip * 0.28;
             tailRz = Math.sin(eatT * 14.0) * 0.54;
             scaleY = 1 + biteDip * 0.14;
+            // 干饭时小前爪欢快小碎步轻踏，撑稳碗边
+            legFLRx = (-0.18 - Math.max(0, Math.sin(eatT * 8.2)) * 0.22) * dip;
+            legFRRx = (-0.18 - Math.max(0, -Math.sin(eatT * 8.2)) * 0.22) * dip;
+            legFLRz = 0.10 * dip;
+            legFRRz = -0.10 * dip;
             eyeScaleY = 0.34;
 
             if (bowlObj) {
@@ -874,13 +954,17 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
               spawnParticles('crumb', 3, new THREE.Vector3(0, 0.32, 0.85));
             }
           } else {
-            // 吃完满足抬头轻跳欢呼 + 落地小缓冲
+            // 吃完满足抬头轻跳欢呼：前爪高举、后爪蹬伸！
             const p = Math.min(1, (t - 2.2) / (dur - 2.2));
             const jumpArc = Math.sin(p * Math.PI);
             rootY = rig.baseY + jumpArc * 0.22;
             headRx = -0.16 * jumpArc;
             headRz = Math.sin(p * Math.PI * 2) * 0.10;
             tailRz = Math.sin(t * 15.0) * 0.48;
+            legFLRx = -0.58 * jumpArc;
+            legFRRx = -0.58 * jumpArc;
+            legBLRx = 0.30 * jumpArc;
+            legBRRx = 0.30 * jumpArc;
             eyeScaleY = 0.28;
             if (p < 0.2 && t >= act.nextFxAt) {
               act.nextFxAt = dur + 1;
@@ -889,7 +973,7 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
           }
           if (t >= dur) act.kind = 'none';
         } else if (act.kind === 'play') {
-          // 🎾 逗球玩耍：先轻蹲蓄力 → 头部真实盯球追踪 → 轻盈跃起扑球（无僵硬电风扇自转）→ 柔和落地缓冲！
+          // 🎾 逗球玩耍：前倾蓄力 → 跃起双前爪高举扑抓空中网球 + 后腿蹬伸 → Q弹落地缓冲！
           act.elapsed += dt;
           const t = act.elapsed;
           const dur = act.duration;
@@ -913,12 +997,11 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
             ballObj.scale.setScalar(fadeScale);
           }
 
-          // 头部自然追踪网球方向
           const lookBallYaw = Math.max(-0.42, Math.min(0.42, Math.atan2(ballX, Math.max(0.45, ballZ)) * 0.85));
           const lookBallPitch = Math.max(-0.34, Math.min(0.18, -(ballY - 0.65) * 0.38));
 
           if (p < 0.24) {
-            // 阶段 1：前倾轻蹲蓄力盯球（Anticipation）
+            // 阶段 1：前倾轻蹲蓄力盯球，前爪微伏
             const cp = smoothstep(0, 0.24, p);
             scaleY = 1 - 0.08 * cp;
             scaleX = 1 + 0.04 * cp;
@@ -926,8 +1009,12 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
             rootRotX = 0.08 * cp;
             headRy = lookBallYaw;
             headRx = lookBallPitch;
+            legFLRx = -0.20 * cp;
+            legFRRx = -0.20 * cp;
+            legBLRx = -0.15 * cp;
+            legBRRx = -0.15 * cp;
           } else if (p < 0.72) {
-            // 阶段 2：两段轻快跃起扑球，身体自然随球微侧倾
+            // 阶段 2：两段轻快跃起扑球，前爪奋力高举交替抓球，后腿后蹬！
             const jp = (p - 0.24) / 0.48;
             const hop = Math.sin(jp * Math.PI * 2);
             const absHop = Math.abs(hop);
@@ -942,8 +1029,15 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
             headRy = lookBallYaw * 0.75;
             headRx = lookBallPitch - 0.08;
             headRz = -lookBallYaw * 0.22;
+            const pawReach = Math.sin(t * 11.5);
+            legFLRx = -0.62 * absHop - Math.max(0, pawReach) * 0.26;
+            legFRRx = -0.62 * absHop - Math.max(0, -pawReach) * 0.26;
+            legFLRz = 0.14 * absHop;
+            legFRRz = -0.14 * absHop;
+            legBLRx = 0.32 * absHop;
+            legBRRx = 0.32 * absHop;
           } else {
-            // 阶段 3：落地 Q 弹缓冲 + 开心摇尾歪头
+            // 阶段 3：落地 Q 弹缓冲 + 开心摇尾小踏步
             const lp = (p - 0.72) / 0.28;
             const settle = Math.sin(lp * Math.PI) * (1 - lp * 0.5);
             scaleY = 1 - settle * 0.075;
@@ -951,6 +1045,8 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
             scaleZ = 1 + settle * 0.04;
             headRz = Math.sin(lp * Math.PI * 2) * 0.14 * (1 - lp);
             headRy = lookBallYaw * (1 - lp);
+            legFLRx = -0.18 * settle;
+            legFRRx = -0.18 * settle;
           }
           earLRz = -0.14 + Math.sin(t * 11.0) * 0.10;
           earRRz = 0.14 - Math.sin(t * 11.0) * 0.10;
@@ -962,7 +1058,7 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
           }
           if (t >= dur) act.kind = 'none';
         } else {
-          // ✨ 日常灵动待机：柔和有机呼吸 + 好奇歪头 + 视角微跟随 + 单耳俏皮轻抖 + 自然双连眨眼
+          // ✨ 日常灵动待机：柔和有机呼吸 + 好奇歪头 + 单耳轻抖 + 偶尔主动抬起一只小前爪向主人招招手！
           const breath = Math.sin(elapsedTotal * (isHungry ? 1.85 : 2.35));
           scaleY = 1 + breath * 0.020;
           scaleX = 1 - breath * 0.008;
@@ -974,6 +1070,36 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
             : Math.sin(elapsedTotal * 0.95) * 0.042;
           headRy = lookAtUserYaw + Math.sin(elapsedTotal * 0.62) * 0.095;
           headRz = Math.sin(elapsedTotal * 0.52) * 0.095;
+
+          // 随机单侧俏皮抬前爪挥挥手 / 小踏步（让待机态的四肢也真正活起来！）
+          if (!isHungry && elapsedTotal >= nextPawWaveAt && pawWaveTimer < 0) {
+            pawWaveTimer = 0;
+            pawWaveSide = Math.random() > 0.5 ? 1 : -1;
+            nextPawWaveAt = elapsedTotal + 4.5 + Math.random() * 4.5;
+          }
+          if (pawWaveTimer >= 0) {
+            pawWaveTimer += dt;
+            const waveDur = 1.25;
+            if (pawWaveTimer >= waveDur) {
+              pawWaveTimer = -1;
+            } else {
+              const wp = pawWaveTimer / waveDur;
+              const liftEnv = smoothstep(0, 0.22, wp) * (1 - smoothstep(0.76, 1.0, wp));
+              const waveOsc = Math.sin(wp * Math.PI * 4) * 0.16;
+              if (pawWaveSide > 0) {
+                legFLRx = (-0.52 + waveOsc) * liftEnv;
+                legFLRz = (0.14 + waveOsc * 0.5) * liftEnv;
+                headRz += 0.09 * liftEnv;
+              } else {
+                legFRRx = (-0.52 + waveOsc) * liftEnv;
+                legFRRz = (-0.14 - waveOsc * 0.5) * liftEnv;
+                headRz -= 0.09 * liftEnv;
+              }
+            }
+          }
+          // 轻微呼吸脚步微动 + 后爪轻摆
+          legBLRx = breath * 0.025;
+          legBRRx = breath * 0.025;
 
           // 随机单侧俏皮抖耳朵
           if (elapsedTotal >= nextEarTwitchAt && earTwitchTimer < 0) {
@@ -1047,6 +1173,14 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
 
         curPose.tailRx = damp(curPose.tailRx, tailRx, 9.5, dt);
         curPose.tailRz = damp(curPose.tailRz, tailRz, 14, dt);
+        curPose.legFLRx = damp(curPose.legFLRx, legFLRx, 13, dt);
+        curPose.legFLRz = damp(curPose.legFLRz, legFLRz, 12, dt);
+        curPose.legFRRx = damp(curPose.legFRRx, legFRRx, 13, dt);
+        curPose.legFRRz = damp(curPose.legFRRz, legFRRz, 12, dt);
+        curPose.legBLRx = damp(curPose.legBLRx, legBLRx, 11, dt);
+        curPose.legBLRz = damp(curPose.legBLRz, legBLRz, 11, dt);
+        curPose.legBRRx = damp(curPose.legBRRx, legBRRx, 11, dt);
+        curPose.legBRRz = damp(curPose.legBRRz, legBRRz, 11, dt);
         curPose.eyeScaleY = damp(curPose.eyeScaleY, eyeScaleY, 24, dt);
 
         // 应用全部骨骼与身体变换
@@ -1058,6 +1192,10 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
         applyBoneDelta(rig.leftEar, curPose.earLRx, 0, curPose.earLRz);
         applyBoneDelta(rig.rightEar, curPose.earRRx, 0, curPose.earRRz);
         applyBoneDelta(rig.tailGroup, curPose.tailRx, 0, curPose.tailRz);
+        applyBoneDelta(rig.legFL, curPose.legFLRx, 0, curPose.legFLRz);
+        applyBoneDelta(rig.legFR, curPose.legFRRx, 0, curPose.legFRRz);
+        applyBoneDelta(rig.legBL, curPose.legBLRx, 0, curPose.legBLRz);
+        applyBoneDelta(rig.legBR, curPose.legBRRx, 0, curPose.legBRRz);
 
         rig.leftEye.scale.y = curPose.eyeScaleY;
         rig.rightEye.scale.y = curPose.eyeScaleY;
@@ -1094,10 +1232,21 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
       renderer.render(scene, camera);
     };
 
-    rafId = window.requestAnimationFrame(animate);
+    resumeLoopRef.current = () => {
+      onResize();
+      if (isActiveRef.current && rafId === 0) {
+        lastTime = performance.now();
+        rafId = window.requestAnimationFrame(animate);
+      }
+    };
+
+    if (isActiveRef.current) {
+      rafId = window.requestAnimationFrame(animate);
+    }
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      resumeLoopRef.current = null;
+      if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
       if (orbitRef.current.longPressTimer) window.clearTimeout(orbitRef.current.longPressTimer);
       particlesRef.current.forEach((pt) => {
@@ -1279,7 +1428,7 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
   }
 
   return (
-    <div className="relative w-full select-none" style={{ height: 266 }}>
+    <div className="relative w-full select-none" style={{ height: stageHeight }}>
       <div
         ref={containerRef}
         onPointerDown={handlePointerDown}
@@ -1289,21 +1438,30 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
         className="w-full h-full cursor-grab active:cursor-grabbing"
       />
 
+      {topRightSlot && (
+        <div
+          className="absolute right-1.5 top-1 z-10"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {topRightSlot}
+        </div>
+      )}
+
       <div
-        className="absolute left-2 bottom-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-medium pointer-events-none"
+        className="absolute left-1.5 bottom-1 px-2 py-0.5 rounded-full text-[9.5px] font-medium pointer-events-none"
         style={{
-          background: 'color-mix(in srgb, var(--bg-card-solid) 80%, transparent)',
+          background: 'color-mix(in srgb, var(--bg-card-solid) 82%, transparent)',
           color: 'var(--text-muted)',
           border: '1px solid var(--border-subtle)',
         }}
       >
-        轻点/长按揉头 · 360° 拖动旋转
+        轻点/长按揉头 · 360° 拖动
       </div>
 
       <button
         type="button"
         onClick={handleResetView}
-        className="absolute right-2 bottom-1.5 px-2 py-1 rounded-full text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+        className="absolute right-1.5 bottom-1 px-2 py-0.5 rounded-full text-[9.5px] font-semibold flex items-center gap-1 cursor-pointer"
         style={{
           background: 'color-mix(in srgb, var(--bg-card-solid) 86%, transparent)',
           color: 'var(--text-secondary)',
@@ -1311,7 +1469,7 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
         }}
         title="复位 3D 视角"
       >
-        <RotateCcw size={11} />
+        <RotateCcw size={10} />
         复位
       </button>
     </div>

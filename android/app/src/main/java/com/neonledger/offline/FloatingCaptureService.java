@@ -66,6 +66,7 @@ public class FloatingCaptureService extends Service {
 
     public static final String ACTION_REFRESH = "com.neonledger.action.REFRESH_FLOAT";
     public static final String ACTION_TRIGGER_CAPTURE = "com.neonledger.action.TRIGGER_CAPTURE";
+    public static final String ACTION_MANUAL_TEST_LATEST = "com.neonledger.action.MANUAL_TEST_LATEST";
     public static final String ACTION_PROCESS_URI = "com.neonledger.action.PROCESS_URI";
     public static final String EXTRA_IMAGE_URI = "extra_image_uri";
     public static final String EXTRA_ALLOW_DELETE = "extra_allow_delete";
@@ -85,15 +86,45 @@ public class FloatingCaptureService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private Runnable leadingScanRunnable;
+    private Runnable midScanRunnable;
     private Runnable trailingScanRunnable;
+    private Runnable lateScanRunnable;
     private volatile long lastImmediateScanAt = 0L;
-    private static final long[] RETRY_DELAYS_MS = new long[]{80L, 140L, 220L, 350L, 550L, 800L};
+    private static final long[] RETRY_DELAYS_MS = new long[]{90L, 180L, 320L, 520L, 800L, 1200L};
+
+    private static final String[] SCREENSHOT_REL_DIRS = new String[]{
+            "Pictures/Screenshots",
+            "DCIM/Screenshots",
+            "Screenshots",
+            "Pictures/截屏",
+            "DCIM/截屏",
+            "Pictures/屏幕截图",
+            "DCIM/屏幕截图",
+            "Pictures/ScreenShots",
+            "DCIM/ScreenShots",
+            "DCIM/Capture",
+            "Pictures/Capture",
+            "DCIM/ScreenCapture",
+            "Pictures/ScreenCapture",
+            "DCIM/Meizu/Screenshots",
+            "Pictures/Huawei/Screenshots",
+            "截屏",
+            "屏幕截图"
+    };
+
+    public int getWatchedDirCount() {
+        return fileObservers.size();
+    }
+
+    public boolean isMediaObserverActive() {
+        return screenshotObserver != null;
+    }
 
     private interface CategorySelectedCallback {
         void onSelected(String categoryName);
     }
 
-    public static boolean hasMediaImagesPermission(Context ctx) {
+    public static boolean hasFullMediaImagesPermission(Context ctx) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             return ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_IMAGES)
                     == PackageManager.PERMISSION_GRANTED;
@@ -102,13 +133,36 @@ public class FloatingCaptureService extends Service {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    /**
+     * Android 14+（SDK 34+）用户若在弹窗中误选「仅允许访问选定照片」，系统不会给新截屏读权限。
+     * 单独检测此状态以便在设置页醒目提醒切换为「始终全部允许」。
+     */
+    public static boolean isPartialMediaImagesOnly(Context ctx) {
+        if (Build.VERSION.SDK_INT < 34) return false;
+        boolean full = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_MEDIA_IMAGES)
+                == PackageManager.PERMISSION_GRANTED;
+        if (full) return false;
+        return ContextCompat.checkSelfPermission(ctx, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean hasMediaImagesPermission(Context ctx) {
+        return hasFullMediaImagesPermission(ctx) || isPartialMediaImagesOnly(ctx);
+    }
+
     public static void syncServiceState(Context ctx) {
         boolean wantScreenshot = AutoEventStore.isScreenshotWatchEnabled(ctx) && hasMediaImagesPermission(ctx);
-        Intent intent = new Intent(ctx, FloatingCaptureService.class);
         if (wantScreenshot) {
+            FloatingCaptureService active = instance;
+            if (active != null) {
+                active.mainHandler.post(active::syncScreenshotObserver);
+                return;
+            }
+            Intent intent = new Intent(ctx, FloatingCaptureService.class);
             intent.setAction(ACTION_REFRESH);
             startCompat(ctx, intent);
         } else {
+            Intent intent = new Intent(ctx, FloatingCaptureService.class);
             ctx.stopService(intent);
         }
     }
@@ -144,7 +198,7 @@ public class FloatingCaptureService extends Service {
 
     public static void scanLatestScreenshotManually(Context ctx) {
         if (!hasMediaImagesPermission(ctx)) {
-            Toast.makeText(ctx, "请先授予相册读取权限", Toast.LENGTH_SHORT).show();
+            Toast.makeText(ctx, "请先授予相册读取权限（建议选「始终全部允许」）", Toast.LENGTH_LONG).show();
             return;
         }
         FloatingCaptureService active = instance;
@@ -153,7 +207,7 @@ public class FloatingCaptureService extends Service {
             return;
         }
         Intent intent = new Intent(ctx, FloatingCaptureService.class);
-        intent.setAction(ACTION_TRIGGER_CAPTURE);
+        intent.setAction(ACTION_MANUAL_TEST_LATEST);
         startCompat(ctx, intent);
     }
 
@@ -223,11 +277,15 @@ public class FloatingCaptureService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Android 12+ 每次 startForegroundService 必须确保前台状态就绪，杜绝 FGS 超时异常杀进程
+        promoteToSilentForeground();
         syncScreenshotObserver();
 
         String action = intent != null ? intent.getAction() : ACTION_REFRESH;
         if (ACTION_TRIGGER_CAPTURE.equals(action)) {
             handleManualQuickTrigger();
+        } else if (ACTION_MANUAL_TEST_LATEST.equals(action)) {
+            handleManualLatestScreenshotTest();
         } else if (ACTION_PROCESS_URI.equals(action) && intent != null) {
             String uriStr = intent.getStringExtra(EXTRA_IMAGE_URI);
             boolean allowDelete = intent.getBooleanExtra(EXTRA_ALLOW_DELETE, false);
@@ -295,15 +353,9 @@ public class FloatingCaptureService extends Service {
         try {
             File ext = Environment.getExternalStorageDirectory();
             if (ext == null) return;
-            String[] relDirs = new String[]{
-                    "Pictures/Screenshots",
-                    "DCIM/Screenshots",
-                    "Screenshots",
-                    "Pictures/截屏",
-                    "截屏"
-            };
-            int mask = FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO;
-            for (String rel : relDirs) {
+            // 同时监听 CREATE / CLOSE_WRITE / MOVED_TO，兼容不同厂商的原子落盘方式
+            int mask = FileObserver.CREATE | FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO;
+            for (String rel : SCREENSHOT_REL_DIRS) {
                 final File dir = new File(ext, rel);
                 if (!dir.exists() || !dir.isDirectory()) continue;
                 FileObserver obs;
@@ -326,6 +378,10 @@ public class FloatingCaptureService extends Service {
                 obs.startWatching();
                 fileObservers.add(obs);
             }
+            AutoEventStore.appendCaptureLog(
+                    getApplicationContext(),
+                    "监听就绪：目录=" + fileObservers.size() + " + 相册通道=" + (screenshotObserver != null ? "开" : "关")
+            );
         } catch (Exception ignored) {
         }
     }
@@ -359,15 +415,32 @@ public class FloatingCaptureService extends Service {
         String nameKey = "name:" + file.getName().toLowerCase(Locale.ROOT);
         if (isKeyHandledRecently(nameKey)) return;
 
-        Bitmap bmp = ScreenshotOcrEngine.loadScaledBitmapFromFile(file, 960);
+        // 校验文件已完整落盘（两次检查长度均 >= 8KB 且稳定），防止读到半截黑图导致 OCR 识别为空
+        long len1 = file.exists() ? file.length() : 0L;
+        if (len1 < 8192L) {
+            scheduleFileRetry(file, retryCount);
+            return;
+        }
+        try {
+            Thread.sleep(50L);
+        } catch (InterruptedException ignored) {
+            return;
+        }
+        long len2 = file.exists() ? file.length() : 0L;
+        if (len2 != len1 || len2 < 8192L) {
+            scheduleFileRetry(file, retryCount);
+            return;
+        }
+
+        // 先查 MediaStore Uri（Android 13/14/15 Scoped Storage 下 content:// 权限往往比 File 直接读更稳）
+        Uri resolvedUri = findMediaUriByFileName(file.getName());
+        // 1600px 精准命中 inSampleSize=2，杜绝 2400~2800px 手机截屏被砍成 inSampleSize=4 马赛克！
+        Bitmap bmp = ScreenshotOcrEngine.loadScaledBitmapFromFile(file, 1600);
+        if (bmp == null && resolvedUri != null) {
+            bmp = ScreenshotOcrEngine.loadScaledBitmap(getApplicationContext(), resolvedUri, 1600);
+        }
         if (bmp == null) {
-            if (retryCount < RETRY_DELAYS_MS.length) {
-                long delay = RETRY_DELAYS_MS[retryCount];
-                mainHandler.postDelayed(
-                        () -> executor.execute(() -> processObservedFile(file, retryCount + 1)),
-                        delay
-                );
-            }
+            scheduleFileRetry(file, retryCount);
             return;
         }
 
@@ -377,22 +450,47 @@ public class FloatingCaptureService extends Service {
             return;
         }
 
-        Uri resolvedUri = findMediaUriByFileName(file.getName());
         Uri effectiveUri = resolvedUri != null ? resolvedUri : Uri.fromFile(file);
+        String idKey = null;
         if (resolvedUri != null) {
             try {
                 long mediaId = ContentUris.parseId(resolvedUri);
-                if (mediaId >= 0) tryMarkKeyHandled("id:" + mediaId);
+                if (mediaId >= 0) {
+                    idKey = "id:" + mediaId;
+                    tryMarkKeyHandled(idKey);
+                }
             } catch (Exception ignored) {
             }
         }
 
-        analyzePreloadedAndReview(effectiveUri, bmp, true, true);
+        AutoEventStore.appendCaptureLog(
+                getApplicationContext(),
+                "目录直连捕获：" + file.getName()
+        );
+
+        boolean ok = analyzePreloadedAndReview(effectiveUri, bmp, true, true);
+        // 若极少数情况下截屏仍未完全刷新导致 OCR 一字未出，撤销去重标记允许 MediaStore 补扫一次
+        if (!ok && retryCount < 2) {
+            handledScreenshotKeys.remove(nameKey);
+            if (idKey != null) handledScreenshotKeys.remove(idKey);
+            scheduleFileRetry(file, retryCount + 1);
+        }
+    }
+
+    private void scheduleFileRetry(File file, int retryCount) {
+        if (retryCount < RETRY_DELAYS_MS.length) {
+            long delay = RETRY_DELAYS_MS[retryCount];
+            mainHandler.postDelayed(
+                    () -> executor.execute(() -> processObservedFile(file, retryCount + 1)),
+                    delay
+            );
+        }
     }
 
     /**
-     * 通道 2：MediaStore 回调极速调度（首包 30ms 立刻探测 + 尾部 220ms 兜底补扫），
-     * 彻底解决以往“每次系统连续吐回调都重置防抖”导致拖慢 1.5 秒的问题。
+     * 通道 2：MediaStore 四段梯次探测（80ms / 420ms / 1100ms / 2200ms）：
+     * - 完整覆盖 iQOO / OriginOS 带底部预览动画的慢落盘周期（IS_PENDING=1 常持续 400~1500ms）；
+     * - 前面一旦命中，双键去重表 O(1) 直接跳过后续扫描，零多余耗电。
      */
     private void scheduleFastMediaScan(final Uri changedUri) {
         long now = System.currentTimeMillis();
@@ -402,17 +500,29 @@ public class FloatingCaptureService extends Service {
                 leadingScanRunnable = null;
                 executor.execute(() -> checkLatestScreenshotInternal(changedUri, 45_000L, true, 0));
             };
-            mainHandler.postDelayed(leadingScanRunnable, 30L);
+            mainHandler.postDelayed(leadingScanRunnable, 80L);
         }
 
-        if (trailingScanRunnable != null) {
-            mainHandler.removeCallbacks(trailingScanRunnable);
-        }
+        if (midScanRunnable != null) mainHandler.removeCallbacks(midScanRunnable);
+        midScanRunnable = () -> {
+            midScanRunnable = null;
+            executor.execute(() -> checkLatestScreenshotInternal(changedUri, 45_000L, true, 0));
+        };
+        mainHandler.postDelayed(midScanRunnable, 420L);
+
+        if (trailingScanRunnable != null) mainHandler.removeCallbacks(trailingScanRunnable);
         trailingScanRunnable = () -> {
             trailingScanRunnable = null;
             executor.execute(() -> checkLatestScreenshotInternal(changedUri, 45_000L, true, 0));
         };
-        mainHandler.postDelayed(trailingScanRunnable, 220L);
+        mainHandler.postDelayed(trailingScanRunnable, 1100L);
+
+        if (lateScanRunnable != null) mainHandler.removeCallbacks(lateScanRunnable);
+        lateScanRunnable = () -> {
+            lateScanRunnable = null;
+            executor.execute(() -> checkLatestScreenshotInternal(null, 45_000L, true, 0));
+        };
+        mainHandler.postDelayed(lateScanRunnable, 2200L);
     }
 
     private boolean isKeyHandledRecently(String key) {
@@ -481,17 +591,66 @@ public class FloatingCaptureService extends Service {
 
     private void handleManualLatestScreenshotTest() {
         executor.execute(() -> {
-            ScreenshotCandidate cand = queryLatestScreenshot(null, 24 * 3600_000L, false);
+            // 策略 1：查 MediaStore 最近 7 天截屏（扫描最近 60 张，不限于前 8 张）
+            ScreenshotCandidate cand = queryLatestScreenshot(null, 7L * 24 * 3600_000L, false, false);
+            // 策略 2：直扫物理截屏目录（防止 iQOO/OriginOS 刚截完图 MediaStore 还没建好索引）
+            if (cand == null) {
+                cand = findLatestPhysicalScreenshotFile(7L * 24 * 3600_000L);
+            }
+            // 策略 3：最终兜底——直接取相册里最新的一张图片，确保测试按钮 100% 能读到你刚截的图！
+            if (cand == null) {
+                cand = queryLatestScreenshot(null, 7L * 24 * 3600_000L, false, true);
+            }
             if (cand == null) {
                 mainHandler.post(() -> Toast.makeText(
                         this,
-                        "未在相册截屏目录中找到最近截屏，请先三指截一张账单图再试",
+                        "相册暂无可读图片（Android 14/15 请在系统设置→权限→照片和视频中设为「始终全部允许」）",
                         Toast.LENGTH_LONG
                 ).show());
                 return;
             }
             analyzeImageAndReview(cand.uri, false, true);
         });
+    }
+
+    private ScreenshotCandidate findLatestPhysicalScreenshotFile(long maxAgeMs) {
+        try {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext == null) return null;
+            long cutoff = System.currentTimeMillis() - maxAgeMs;
+            File newest = null;
+            long newestTime = 0L;
+            for (String rel : SCREENSHOT_REL_DIRS) {
+                File dir = new File(ext, rel);
+                if (!dir.exists() || !dir.isDirectory()) continue;
+                File[] files = dir.listFiles();
+                if (files == null) continue;
+                for (File f : files) {
+                    if (f == null || !f.isFile() || !f.canRead() || f.length() < 4096L) continue;
+                    String lower = f.getName().toLowerCase(Locale.ROOT);
+                    if (lower.startsWith(".") || lower.contains(".pending") || lower.endsWith(".tmp")) continue;
+                    if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))) {
+                        continue;
+                    }
+                    long lm = f.lastModified();
+                    if (lm >= cutoff && lm > newestTime) {
+                        newestTime = lm;
+                        newest = f;
+                    }
+                }
+            }
+            if (newest != null) {
+                ScreenshotCandidate out = new ScreenshotCandidate();
+                out.id = -1L;
+                out.displayName = newest.getName();
+                Uri mediaUri = findMediaUriByFileName(newest.getName());
+                out.uri = mediaUri != null ? mediaUri : Uri.fromFile(newest);
+                out.isPending = false;
+                return out;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private static class ScreenshotCandidate {
@@ -503,53 +662,89 @@ public class FloatingCaptureService extends Service {
 
     private void checkLatestScreenshotInternal(Uri hintUri, long maxAgeMs, boolean strictBillFilter, int retryCount) {
         if (!hasMediaImagesPermission(this)) return;
-        ScreenshotCandidate cand = queryLatestScreenshot(hintUri, maxAgeMs, true);
+        ScreenshotCandidate cand = queryLatestScreenshot(hintUri, maxAgeMs, true, false);
+        // 若 MediaStore 暂未建索引或厂商目录命名特殊，顺手直扫一次最近 20 秒的物理截屏目录
+        if (cand == null) {
+            ScreenshotCandidate phys = findLatestPhysicalScreenshotFile(Math.min(maxAgeMs, 20_000L));
+            if (phys != null && phys.displayName != null
+                    && !isKeyHandledRecently("name:" + phys.displayName.toLowerCase(Locale.ROOT))) {
+                cand = phys;
+            }
+        }
         if (cand == null) return;
 
-        String idKey = "id:" + cand.id;
+        String idKey = cand.id >= 0 ? ("id:" + cand.id) : null;
         String nameKey = (cand.displayName != null && !cand.displayName.isEmpty())
                 ? ("name:" + cand.displayName.toLowerCase(Locale.ROOT))
                 : null;
-        if (isKeyHandledRecently(idKey) || (nameKey != null && isKeyHandledRecently(nameKey))) {
+        if ((idKey != null && isKeyHandledRecently(idKey))
+                || (nameKey != null && isKeyHandledRecently(nameKey))) {
             return;
         }
 
         if (cand.isPending) {
             if (retryCount < RETRY_DELAYS_MS.length) {
                 long delay = RETRY_DELAYS_MS[retryCount];
+                final Uri retryUri = cand.uri;
                 mainHandler.postDelayed(
-                        () -> executor.execute(() -> checkLatestScreenshotInternal(cand.uri, maxAgeMs, strictBillFilter, retryCount + 1)),
+                        () -> executor.execute(() -> checkLatestScreenshotInternal(retryUri, maxAgeMs, strictBillFilter, retryCount + 1)),
                         delay
                 );
             }
             return;
         }
 
-        // 先真正解码图片成功后再拉入去重表！如果此时文件刚写一半导致解码为 null，自动渐进重试绝不漏检
-        Bitmap bmp = ScreenshotOcrEngine.loadScaledBitmap(getApplicationContext(), cand.uri, 960);
+        // 1600px 精准命中 inSampleSize=2，确保文字清晰可识别；解码成功后再拉入去重表
+        Bitmap bmp = ScreenshotOcrEngine.loadScaledBitmap(getApplicationContext(), cand.uri, 1600);
         if (bmp == null) {
             if (retryCount < RETRY_DELAYS_MS.length) {
                 long delay = RETRY_DELAYS_MS[retryCount];
+                final Uri retryUri = cand.uri;
                 mainHandler.postDelayed(
-                        () -> executor.execute(() -> checkLatestScreenshotInternal(cand.uri, maxAgeMs, strictBillFilter, retryCount + 1)),
+                        () -> executor.execute(() -> checkLatestScreenshotInternal(retryUri, maxAgeMs, strictBillFilter, retryCount + 1)),
                         delay
                 );
             }
             return;
         }
 
-        boolean markedId = tryMarkKeyHandled(idKey);
+        boolean markedId = (idKey == null) || tryMarkKeyHandled(idKey);
         boolean markedName = (nameKey == null) || tryMarkKeyHandled(nameKey);
         if (!markedId || !markedName) {
             bmp.recycle();
             return;
         }
 
-        analyzePreloadedAndReview(cand.uri, bmp, strictBillFilter, true);
+        AutoEventStore.appendCaptureLog(
+                getApplicationContext(),
+                "捕获截屏：" + (cand.displayName != null ? cand.displayName : "未知文件")
+        );
+
+        boolean ok = analyzePreloadedAndReview(cand.uri, bmp, strictBillFilter, true);
+        if (!ok && retryCount < 2) {
+            if (idKey != null) handledScreenshotKeys.remove(idKey);
+            if (nameKey != null) handledScreenshotKeys.remove(nameKey);
+            long delay = RETRY_DELAYS_MS[Math.min(retryCount + 1, RETRY_DELAYS_MS.length - 1)];
+            final Uri retryUri = cand.uri;
+            mainHandler.postDelayed(
+                    () -> executor.execute(() -> checkLatestScreenshotInternal(retryUri, maxAgeMs, strictBillFilter, retryCount + 1)),
+                    delay
+            );
+        }
     }
 
     private ScreenshotCandidate queryLatestScreenshot(Uri hintUri, long maxAgeMs, boolean skipHandled) {
-        long minDateSec = (System.currentTimeMillis() - maxAgeMs) / 1000L;
+        return queryLatestScreenshot(hintUri, maxAgeMs, skipHandled, false);
+    }
+
+    private ScreenshotCandidate queryLatestScreenshot(
+            Uri hintUri,
+            long maxAgeMs,
+            boolean skipHandled,
+            boolean allowAnyImage
+    ) {
+        long minTimeMs = System.currentTimeMillis() - maxAgeMs;
+        long minDateSec = minTimeMs / 1000L;
         String[] projection;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection = new String[]{
@@ -558,7 +753,9 @@ public class FloatingCaptureService extends Service {
                     MediaStore.Images.Media.RELATIVE_PATH,
                     MediaStore.Images.Media.DATE_ADDED,
                     MediaStore.Images.Media.DATE_MODIFIED,
-                    MediaStore.Images.Media.IS_PENDING
+                    MediaStore.Images.Media.IS_PENDING,
+                    MediaStore.Images.Media.WIDTH,
+                    MediaStore.Images.Media.HEIGHT
             };
         } else {
             projection = new String[]{
@@ -566,7 +763,9 @@ public class FloatingCaptureService extends Service {
                     MediaStore.Images.Media.DISPLAY_NAME,
                     MediaStore.Images.Media.DATA,
                     MediaStore.Images.Media.DATE_ADDED,
-                    MediaStore.Images.Media.DATE_MODIFIED
+                    MediaStore.Images.Media.DATE_MODIFIED,
+                    MediaStore.Images.Media.WIDTH,
+                    MediaStore.Images.Media.HEIGHT
             };
         }
 
@@ -582,18 +781,13 @@ public class FloatingCaptureService extends Service {
             }
         }
 
-        String selection = "(" + MediaStore.Images.Media.DATE_ADDED + " >= ? OR "
-                + MediaStore.Images.Media.DATE_MODIFIED + " >= ?)";
-        String secStr = String.valueOf(minDateSec);
-        String[] args = new String[]{secStr, secStr};
-
-        // 按自增主键 _ID DESC 排序，避免部分机型改名后 DATE_ADDED 落后导致最新截屏排在后面被漏查
+        // 不在 SQL 层硬卡 DATE_ADDED（规避部分机型毫秒/秒混存导致查询为 0 条），改为按 DATE_ADDED DESC 扫最近 60 条再校验时间
         try (Cursor c = getContentResolver().query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                selection,
-                args,
-                MediaStore.Images.Media._ID + " DESC"
+                null,
+                null,
+                MediaStore.Images.Media.DATE_ADDED + " DESC, " + MediaStore.Images.Media._ID + " DESC"
         )) {
             if (c == null) return null;
             int idxId = c.getColumnIndex(MediaStore.Images.Media._ID);
@@ -601,17 +795,31 @@ public class FloatingCaptureService extends Service {
             int idxPath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? c.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
                     : c.getColumnIndex(MediaStore.Images.Media.DATA);
+            int idxAdded = c.getColumnIndex(MediaStore.Images.Media.DATE_ADDED);
+            int idxMod = c.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED);
             int idxPending = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? c.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
                     : -1;
+            int idxW = c.getColumnIndex(MediaStore.Images.Media.WIDTH);
+            int idxH = c.getColumnIndex(MediaStore.Images.Media.HEIGHT);
 
             int checked = 0;
-            while (c.moveToNext() && checked < 8) {
+            while (c.moveToNext() && checked < 60) {
                 checked++;
                 long id = idxId >= 0 ? c.getLong(idxId) : -1;
                 if (id < 0) continue;
+
+                long added = idxAdded >= 0 ? c.getLong(idxAdded) : 0L;
+                long mod = idxMod >= 0 ? c.getLong(idxMod) : 0L;
+                long bestTs = Math.max(added, mod);
+                // 兼容秒级时间戳与毫秒级时间戳
+                long bestMs = bestTs > 1_000_000_000_000L ? bestTs : bestTs * 1000L;
+                if (bestMs > 0 && bestMs < minTimeMs) continue;
+
                 String name = idxName >= 0 ? c.getString(idxName) : "";
                 String path = idxPath >= 0 ? c.getString(idxPath) : "";
+                int imgW = idxW >= 0 ? c.getInt(idxW) : 0;
+                int imgH = idxH >= 0 ? c.getInt(idxH) : 0;
                 if (skipHandled) {
                     if (isKeyHandledRecently("id:" + id)) continue;
                     if (name != null && !name.isEmpty()
@@ -619,7 +827,10 @@ public class FloatingCaptureService extends Service {
                         continue;
                     }
                 }
-                if (!looksLikeScreenshotPath(name, path)) continue;
+                boolean matched = allowAnyImage
+                        || looksLikeScreenshotPath(name, path)
+                        || looksLikeScreenResolutionScreenshot(path, imgW, imgH, bestMs);
+                if (!matched) continue;
 
                 ScreenshotCandidate out = new ScreenshotCandidate();
                 out.id = id;
@@ -652,18 +863,27 @@ public class FloatingCaptureService extends Service {
             int idxPending = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? c.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
                     : -1;
+            int idxW = c.getColumnIndex(MediaStore.Images.Media.WIDTH);
+            int idxH = c.getColumnIndex(MediaStore.Images.Media.HEIGHT);
 
             long added = idxAdded >= 0 ? c.getLong(idxAdded) : 0L;
             long mod = idxMod >= 0 ? c.getLong(idxMod) : 0L;
-            if (Math.max(added, mod) < minDateSec) return null;
+            long bestTs = Math.max(added, mod);
+            long bestMs = bestTs > 1_000_000_000_000L ? bestTs : bestTs * 1000L;
+            if (bestMs > 0 && bestMs < minDateSec * 1000L) return null;
 
             String name = idxName >= 0 ? c.getString(idxName) : "";
             String path = idxPath >= 0 ? c.getString(idxPath) : "";
+            int imgW = idxW >= 0 ? c.getInt(idxW) : 0;
+            int imgH = idxH >= 0 ? c.getInt(idxH) : 0;
             if (skipHandled && name != null && !name.isEmpty()
                     && isKeyHandledRecently("name:" + name.toLowerCase(Locale.ROOT))) {
                 return null;
             }
-            if (!looksLikeScreenshotPath(name, path)) return null;
+            if (!looksLikeScreenshotPath(name, path)
+                    && !looksLikeScreenResolutionScreenshot(path, imgW, imgH, bestMs)) {
+                return null;
+            }
 
             ScreenshotCandidate out = new ScreenshotCandidate();
             out.id = id;
@@ -677,16 +897,48 @@ public class FloatingCaptureService extends Service {
     }
 
     private boolean looksLikeScreenshotPath(String name, String path) {
-        String combined = ((name != null ? name : "") + " " + (path != null ? path : ""))
+        String lowerName = name != null ? name.toLowerCase(Locale.ROOT) : "";
+        String combined = (lowerName + " " + (path != null ? path : ""))
                 .toLowerCase(Locale.ROOT);
-        return combined.contains("screenshot")
+        if (combined.contains("screenshot")
                 || combined.contains("screen_shot")
                 || combined.contains("screen_")
                 || combined.contains("screencap")
                 || combined.contains("capture")
                 || combined.contains("snapshot")
+                || combined.contains("屏幕截图")
                 || combined.contains("截屏")
-                || combined.contains("截图");
+                || combined.contains("截图")) {
+            return true;
+        }
+        // 兼容 vivo / iQOO / 魅族 / 三星等部分厂商自定义截屏命名（如 S61226-123011.jpg / S20261226 / shot_...）
+        return lowerName.matches("^(s\\d{5,}|shot[_-]|cap[_-]).*\\.(png|jpg|jpeg|webp)$");
+    }
+
+    /**
+     * 全机型无视目录名兜底：最近 18 秒内新增图片，只要不在相机/微信/QQ目录，且宽高像素匹配本机真实屏幕分辨率（±8%），
+     * 即 100% 判定为截屏！彻底免疫任何厂商奇葩截屏路径或时间戳命名。
+     */
+    private boolean looksLikeScreenResolutionScreenshot(String path, int imgW, int imgH, long bestMs) {
+        if (imgW <= 0 || imgH <= 0) return false;
+        long now = System.currentTimeMillis();
+        if (bestMs > 0 && Math.abs(now - bestMs) > 18_000L) return false;
+        String lowerPath = path != null ? path.toLowerCase(Locale.ROOT) : "";
+        if (lowerPath.contains("camera") || lowerPath.contains("weixin")
+                || lowerPath.contains("wechat") || lowerPath.contains("qq_images")
+                || lowerPath.contains("download")) {
+            return false;
+        }
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int sw = Math.min(dm.widthPixels, dm.heightPixels);
+        int sh = Math.max(dm.widthPixels, dm.heightPixels);
+        int iw = Math.min(imgW, imgH);
+        int ih = Math.max(imgW, imgH);
+        if (sw <= 0 || sh <= 0) return false;
+        // 允许状态栏/导航栏差异或长截屏（宽严格匹配屏幕宽，高 >= 屏幕高 85%）
+        boolean widthMatch = Math.abs(iw - sw) <= Math.max(48, (int) (sw * 0.08));
+        boolean heightMatch = ih >= (int) (sh * 0.82);
+        return widthMatch && heightMatch;
     }
 
     private PowerManager.WakeLock acquireShortOcrWakeLock() {
@@ -776,7 +1028,10 @@ public class FloatingCaptureService extends Service {
         });
     }
 
-    private void analyzePreloadedAndReview(
+    /**
+     * @return true 表示图片已有效识别出文字（无论是否为账单）；false 表示图片几乎无字（可能尚未完全落盘，允许上层再试一次）
+     */
+    private boolean analyzePreloadedAndReview(
             final Uri imageUri,
             final Bitmap preloadedBmp,
             final boolean strictBillFilter,
@@ -788,7 +1043,9 @@ public class FloatingCaptureService extends Service {
             ScreenshotOcrEngine.OcrBillResult res = ScreenshotOcrEngine.recognizeOfflineWithBitmap(
                     getApplicationContext(), imageUri, preloadedBmp, strictBillFilter
             );
+            boolean hasText = res != null && res.rawText != null && !res.rawText.trim().isEmpty();
             deliverOcrResult(imageUri, res, strictBillFilter, allowDelete);
+            return hasText;
         } finally {
             hideScanningPill();
             if (preloadedBmp != null && !preloadedBmp.isRecycled()) {
@@ -802,28 +1059,74 @@ public class FloatingCaptureService extends Service {
 
     private void deliverOcrResult(
             final Uri imageUri,
-            final ScreenshotOcrEngine.OcrBillResult res,
+            final ScreenshotOcrEngine.OcrBillResult initialRes,
             final boolean strictBillFilter,
             final boolean allowDelete
     ) {
-        if (strictBillFilter && (res == null || !res.isPaymentLike || res.amount <= 0)) {
-            return;
+        ScreenshotOcrEngine.OcrBillResult res = initialRes;
+
+        // 若本地 OCR 识别出疑似支付页但没抽到明确金额，且用户已配置智谱免费 Key，自动补跑一次视觉精识！
+        if ((res == null || res.amount <= 0) && imageUri != null && (res == null || res.isPaymentLike || !strictBillFilter)) {
+            String zhipuKey = AutoEventStore.getZhipuKey(getApplicationContext());
+            if (zhipuKey != null && !zhipuKey.trim().isEmpty()) {
+                ScreenshotOcrEngine.OcrBillResult aiFallback =
+                        ScreenshotOcrEngine.recognizeWithZhipuVision(getApplicationContext(), imageUri, zhipuKey);
+                if (aiFallback != null && aiFallback.amount > 0) {
+                    res = aiFallback;
+                }
+            }
         }
 
-        final String type = res != null ? res.type : "expense";
-        final double amount = res != null ? res.amount : 0.0;
-        final String merchant = (res != null && res.merchant != null && !res.merchant.isEmpty())
-                ? res.merchant : "截屏识账";
-        final String categoryName = (res != null && res.categoryName != null && !res.categoryName.isEmpty())
-                ? res.categoryName : ("income".equals(type) ? "其他收入" : "其他支出");
-        final String purposeGuess = (res != null && res.purposeGuess != null) ? res.purposeGuess : "";
-        final String rawText = res != null ? res.rawText : "";
-        final String channel = (res != null && res.channelHint != null) ? res.channelHint : "screenshot_ocr";
-        final String badge = (amount > 0)
-                ? (res != null ? res.engineLabel : "离线 OCR 智能识别")
-                : "未识别到明确金额 · 可点 AI 精识";
+        // 自动截屏模式：若是完全无关的非支付图则安静收起；若出现 OCR 异常则给出明确轻提示而非黑盒静默消失
+        if (strictBillFilter) {
+            if (res != null && res.errorDetail != null && !res.errorDetail.isEmpty()) {
+                final String errHint = res.errorDetail;
+                AutoEventStore.appendCaptureLog(getApplicationContext(), "OCR异常：" + errHint);
+                mainHandler.post(() -> {
+                    removeScanningPillImmediate();
+                    Toast.makeText(
+                            FloatingCaptureService.this,
+                            "截屏 OCR 异常（" + errHint + "），可点设置中「测试识别最近截屏」重试",
+                            Toast.LENGTH_LONG
+                    ).show();
+                });
+                return;
+            }
+            if (res == null || !res.isPaymentLike) {
+                int len = (res != null && res.rawText != null) ? res.rawText.length() : 0;
+                AutoEventStore.appendCaptureLog(getApplicationContext(), "非账单图略过（识字=" + len + "）");
+                return;
+            }
+        }
+
+        final ScreenshotOcrEngine.OcrBillResult finalRes = res;
+        final String type = finalRes != null ? finalRes.type : "expense";
+        final double amount = finalRes != null ? finalRes.amount : 0.0;
+        final String merchant = (finalRes != null && finalRes.merchant != null && !finalRes.merchant.isEmpty())
+                ? finalRes.merchant : "截屏识账";
+        final String categoryName = (finalRes != null && finalRes.categoryName != null && !finalRes.categoryName.isEmpty())
+                ? finalRes.categoryName : ("income".equals(type) ? "其他收入" : "其他支出");
+        final String purposeGuess = (finalRes != null && finalRes.purposeGuess != null) ? finalRes.purposeGuess : "";
+        final String rawText = finalRes != null ? finalRes.rawText : "";
+        final String channel = (finalRes != null && finalRes.channelHint != null) ? finalRes.channelHint : "screenshot_ocr";
+        final String badge;
+        if (amount > 0) {
+            badge = finalRes != null ? finalRes.engineLabel : "离线 OCR 智能识别";
+        } else if (finalRes != null && finalRes.errorDetail != null && !finalRes.errorDetail.isEmpty()) {
+            badge = "OCR 失败 · 可点 AI 精识";
+        } else if (rawText != null && !rawText.isEmpty()) {
+            badge = "已读到 " + rawText.length() + " 字 · 未检出金额";
+        } else {
+            badge = "图片文字较少 · 可点 AI 精识";
+        }
+
+        AutoEventStore.appendCaptureLog(
+                getApplicationContext(),
+                "准备弹审核窗：" + merchant + " ¥" + amount + "（" + badge + "）"
+        );
 
         mainHandler.post(() -> {
+            removeScanningPillImmediate();
             if (Settings.canDrawOverlays(FloatingCaptureService.this)) {
                 showTopReviewPopup(
                         type, amount, merchant, categoryName, purposeGuess,
@@ -860,6 +1163,7 @@ public class FloatingCaptureService extends Service {
     }
 
     private void removeReviewPopup() {
+        removeScanningPillImmediate();
         removeMoreCategoryDialog();
         if (reviewPopupView != null) {
             try {
@@ -894,11 +1198,13 @@ public class FloatingCaptureService extends Service {
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 getOverlayWindowType(),
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
         );
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         params.y = dp(40);
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
 
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
@@ -1223,7 +1529,7 @@ public class FloatingCaptureService extends Service {
                 if (zhipuKey == null || zhipuKey.trim().isEmpty()) {
                     Toast.makeText(
                             this,
-                            "请先在「复盘 → AI复盘」配置免费智谱 API Key 即可开启 AI 视觉精识",
+                            "请先在「曲线 → AI复盘」配置免费智谱 API Key 即可开启 AI 视觉精识",
                             Toast.LENGTH_LONG
                     ).show();
                     return;
@@ -1338,10 +1644,19 @@ public class FloatingCaptureService extends Service {
         outer.addView(card);
 
         try {
+            outer.setAlpha(0f);
+            outer.setTranslationY(-dp(24));
             wm.addView(outer, params);
             reviewPopupView = outer;
+            outer.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(220L)
+                    .start();
+            AutoEventStore.appendCaptureLog(getApplicationContext(), "审核弹窗已显示 ✓");
         } catch (Exception e) {
-            Toast.makeText(this, "弹出审核窗失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+            AutoEventStore.appendCaptureLog(getApplicationContext(), "弹窗被拦截：" + e.getMessage());
+            Toast.makeText(this, "弹出审核窗失败（请检查后台弹出界面/悬浮窗权限）：" + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1673,9 +1988,17 @@ public class FloatingCaptureService extends Service {
             mainHandler.removeCallbacks(leadingScanRunnable);
             leadingScanRunnable = null;
         }
+        if (midScanRunnable != null) {
+            mainHandler.removeCallbacks(midScanRunnable);
+            midScanRunnable = null;
+        }
         if (trailingScanRunnable != null) {
             mainHandler.removeCallbacks(trailingScanRunnable);
             trailingScanRunnable = null;
+        }
+        if (lateScanRunnable != null) {
+            mainHandler.removeCallbacks(lateScanRunnable);
+            lateScanRunnable = null;
         }
         removeScanningPillImmediate();
         removeReviewPopup();

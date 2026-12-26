@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
-import { DailyReviewNote, SavedAiReview, ScheduleItem, Transaction } from '../types/ledger';
+import { DailyReviewNote, DiaryEntry, SavedAiReview, ScheduleItem, Transaction } from '../types/ledger';
 import { formatDateKey } from '../services/reviewEngine';
 import { getHolidayInfo } from '../data/holidays';
 
@@ -8,13 +8,17 @@ interface HolidayCalendarProps {
   year: number;
   month: number; // 1-12
   selectedDate: string; // YYYY-MM-DD
+  rangeStart?: string; // 区间选择模式起点 YYYY-MM-DD
+  rangeEnd?: string; // 区间选择模式终点 YYYY-MM-DD
   transactions: Transaction[];
   aiReviews: Record<string, SavedAiReview>;
   dailyNotes?: Record<string, DailyReviewNote>;
+  diaryEntries?: Record<string, DiaryEntry>;
   schedules?: ScheduleItem[];
   currencySymbol: string;
   dailyBudget?: number;
   compact?: boolean;
+  resetSignal?: number;
   onSelectDate: (dateKey: string) => void;
   onChangeMonth: (year: number, month: number) => void;
 }
@@ -32,18 +36,30 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
   year,
   month,
   selectedDate,
+  rangeStart,
+  rangeEnd,
   transactions,
   aiReviews,
   dailyNotes = {},
+  diaryEntries = {},
   schedules = [],
   currencySymbol,
   dailyBudget = 0,
   compact = false,
+  resetSignal = 0,
   onSelectDate,
   onChangeMonth,
 }) => {
   const [quickPickOpen, setQuickPickOpen] = useState(false);
   const [pickYear, setPickYear] = useState(year);
+  const [navDir, setNavDir] = useState<'prev' | 'next' | 'none'>('none');
+
+  // 切离当前栏位返回时，自动收起「快速选年月」展开面板
+  useEffect(() => {
+    if (resetSignal > 0) {
+      setQuickPickOpen(false);
+    }
+  }, [resetSignal]);
 
   const todayKey = formatDateKey(Date.now());
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
@@ -76,7 +92,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
     };
   }, [transactions, monthKey]);
 
-  // 强制固定为 42 格（6 行 × 7 列），彻底解决切月份时 5 行/6 行高度变化导致顶部按钮上下跳动的问题！
+  // 弹窗模式(compact)固定 42 格防底部弹出高度跳动；主页面按当月实际周数（5行/6行）紧致排布，彻底消除底部大块空白！
   const cells = useMemo(() => {
     const firstDay = new Date(year, month - 1, 1);
     const daysInMonth = new Date(year, month, 0).getDate();
@@ -94,24 +110,28 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
       const key = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       list.push({ dateKey: key, dayNum: d });
     }
-    while (list.length < 42) {
+    const targetLen = compact ? 42 : Math.ceil(list.length / 7) * 7;
+    while (list.length < targetLen) {
       list.push({ dateKey: null });
     }
     return list;
-  }, [year, month]);
+  }, [year, month, compact]);
 
   const handlePrevMonth = () => {
+    setNavDir('prev');
     if (month === 1) onChangeMonth(year - 1, 12);
     else onChangeMonth(year, month - 1);
   };
 
   const handleNextMonth = () => {
+    setNavDir('next');
     if (month === 12) onChangeMonth(year + 1, 1);
     else onChangeMonth(year, month + 1);
   };
 
   const handleJumpToday = () => {
     const now = new Date();
+    setNavDir('none');
     setQuickPickOpen(false);
     onChangeMonth(now.getFullYear(), now.getMonth() + 1);
     onSelectDate(todayKey);
@@ -130,26 +150,27 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
   }, [schedules, monthKey]);
 
   const hasMonthlyAi = Boolean(aiReviews[monthKey]);
-  const cellHeightClass = compact ? 'h-[52px]' : 'h-[64px]';
-  // 固定网格容器高度，保证切换到「快选年月」时整体外框也完全不跳动
-  const gridFixedMinHeight = compact ? 356 : 428;
+  // 黄金比例紧致单元格：常规 48px / 弹窗 44px，四层严格分离（数字→节日→金额→底部微点）
+  const cellHeightClass = compact ? 'h-[44px]' : 'h-[48px]';
+  // 弹窗模式锁定 6 行高度不跳动；主页面紧贴实际周数，高度更秀气、绝无尴尬空底边
+  const gridFixedMinHeight = compact ? 298 : quickPickOpen ? 268 : undefined;
 
   return (
-    <div className="space-y-3">
-      {/* 年月切换头 + 月度总支出/收入/最终盈亏 */}
+    <div className="space-y-2">
+      {/* 紧致一体化头部：年月快速切换 + 单行月度支出/收入/盈亏 */}
       <div
-        className="p-3.5 rounded-2xl space-y-3"
+        className="px-2.5 py-2 rounded-2xl space-y-1.5"
         style={{
           background: 'var(--bg-input)',
           border: '1px solid var(--border-subtle)',
         }}
       >
         <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={handlePrevMonth}
-              className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+              className="w-7 h-7 rounded-xl flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
               style={{
                 background: 'var(--bg-card-solid)',
                 color: 'var(--text-secondary)',
@@ -157,7 +178,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
               }}
               aria-label="上个月"
             >
-              <ChevronLeft size={16} />
+              <ChevronLeft size={15} />
             </button>
 
             {/* 点击年月直接展开快速年月跳转面板 */}
@@ -167,7 +188,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                 setPickYear(year);
                 setQuickPickOpen((v) => !v);
               }}
-              className="px-2.5 py-1.5 rounded-xl text-sm font-bold tabular-nums flex items-center gap-1 cursor-pointer transition-colors"
+              className="px-2 py-1 rounded-xl text-[13px] font-bold tabular-nums flex items-center gap-1 cursor-pointer transition-colors"
               style={{
                 background: quickPickOpen
                   ? 'color-mix(in srgb, var(--neon-primary) 16%, var(--bg-card-solid))'
@@ -177,10 +198,10 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
               title="点击快速跳转任意年份和月份"
             >
               <span>
-                {year} 年 {String(month).padStart(2, '0')} 月
+                {year}年{String(month).padStart(2, '0')}月
               </span>
               <ChevronDown
-                size={14}
+                size={13}
                 style={{
                   transform: quickPickOpen ? 'rotate(180deg)' : 'rotate(0deg)',
                   transition: 'transform 0.2s ease',
@@ -194,7 +215,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                     color: 'var(--neon-secondary)',
                   }}
                 >
-                  <Sparkles size={9} />
+                  <Sparkles size={8.5} />
                   月AI
                 </span>
               )}
@@ -203,7 +224,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
             <button
               type="button"
               onClick={handleNextMonth}
-              className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+              className="w-7 h-7 rounded-xl flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
               style={{
                 background: 'var(--bg-card-solid)',
                 color: 'var(--text-secondary)',
@@ -211,14 +232,14 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
               }}
               aria-label="下个月"
             >
-              <ChevronRight size={16} />
+              <ChevronRight size={15} />
             </button>
           </div>
 
           <button
             type="button"
             onClick={handleJumpToday}
-            className="px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            className="px-2.5 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
             style={{
               background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
               color: 'var(--neon-primary)',
@@ -229,40 +250,44 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
           </button>
         </div>
 
-        {/* 月度总支出 / 总收入 / 最终盈亏三栏 */}
-        <div className="grid grid-cols-3 gap-2 pt-1" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              本月支出
-            </div>
-            <div className="text-xs font-bold tabular-nums mt-0.5" style={{ color: 'var(--neon-expense)' }}>
+        {/* 单行紧凑月度统计条（大幅压缩纵向占用） */}
+        <div
+          key={monthKey}
+          className="motion-pop grid grid-cols-3 gap-1 pt-1.5 text-[10.5px]"
+          style={{ borderTop: '1px solid var(--border-subtle)' }}
+        >
+          <div className="flex items-baseline gap-1 min-w-0">
+            <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+              支
+            </span>
+            <span className="font-bold tabular-nums truncate" style={{ color: 'var(--neon-expense)' }}>
               -{currencySymbol}
-              {monthExpense.toFixed(1)}
-            </div>
+              {formatCompactMoney(monthExpense)}
+            </span>
           </div>
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              本月收入
-            </div>
-            <div className="text-xs font-bold tabular-nums mt-0.5" style={{ color: 'var(--neon-income)' }}>
+          <div className="flex items-baseline justify-center gap-1 min-w-0">
+            <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+              收
+            </span>
+            <span className="font-bold tabular-nums truncate" style={{ color: 'var(--neon-income)' }}>
               +{currencySymbol}
-              {monthIncome.toFixed(1)}
-            </div>
+              {formatCompactMoney(monthIncome)}
+            </span>
           </div>
-          <div className="text-right">
-            <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-              最终盈亏
-            </div>
-            <div
-              className="text-xs font-bold tabular-nums mt-0.5"
+          <div className="flex items-baseline justify-end gap-1 min-w-0">
+            <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+              净
+            </span>
+            <span
+              className="font-bold tabular-nums truncate"
               style={{
                 color: monthNet >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
               }}
             >
-              {monthNet >= 0 ? '+' : ''}
+              {monthNet >= 0 ? '+' : '-'}
               {currencySymbol}
-              {monthNet.toFixed(1)}
-            </div>
+              {formatCompactMoney(Math.abs(monthNet))}
+            </span>
           </div>
         </div>
       </div>
@@ -271,7 +296,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
       <div style={{ minHeight: gridFixedMinHeight }} className="flex flex-col justify-between">
         {quickPickOpen ? (
           <div
-            className="p-3.5 rounded-2xl space-y-4 flex-1 flex flex-col justify-center"
+            className="motion-expand p-3 rounded-2xl space-y-3 flex-1 flex flex-col justify-center"
             style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}
           >
             {/* 快速切年份 */}
@@ -279,18 +304,18 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
               <button
                 type="button"
                 onClick={() => setPickYear((y) => y - 1)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                className="px-3 py-1 rounded-xl text-xs font-semibold cursor-pointer"
                 style={{ background: 'var(--bg-card-solid)', color: 'var(--text-secondary)' }}
               >
                 ‹ {pickYear - 1}
               </button>
-              <span className="text-base font-extrabold tabular-nums" style={{ color: 'var(--neon-primary)' }}>
+              <span className="text-sm font-extrabold tabular-nums" style={{ color: 'var(--neon-primary)' }}>
                 {pickYear} 年
               </span>
               <button
                 type="button"
                 onClick={() => setPickYear((y) => y + 1)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                className="px-3 py-1 rounded-xl text-xs font-semibold cursor-pointer"
                 style={{ background: 'var(--bg-card-solid)', color: 'var(--text-secondary)' }}
               >
                 {pickYear + 1} ›
@@ -308,10 +333,11 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                     key={m}
                     type="button"
                     onClick={() => {
+                      setNavDir('none');
                       onChangeMonth(pickYear, m);
                       setQuickPickOpen(false);
                     }}
-                    className="py-3 rounded-2xl text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-95"
+                    className="py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-95"
                     style={{
                       background: isCurrent
                         ? 'var(--neon-primary)'
@@ -338,13 +364,13 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
             </div>
           </div>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {/* 星期表头 */}
-            <div className="grid grid-cols-7 gap-1 text-center">
+            <div className="grid grid-cols-7 gap-[3px] text-center">
               {WEEK_LABELS.map((w, idx) => (
                 <div
                   key={w}
-                  className="text-[10px] font-semibold py-1"
+                  className="text-[10px] font-semibold py-0.5 leading-none"
                   style={{
                     color: idx >= 5 ? 'var(--neon-primary)' : 'var(--text-muted)',
                   }}
@@ -354,8 +380,17 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
               ))}
             </div>
 
-            {/* 恒定 6 行 × 7 列（42格）日期网格 */}
-            <div className="grid grid-cols-7 gap-1">
+            {/* 恒定 6 行 × 7 列（42格）日期网格：宽敞紧凑 + 四层绝对零遮挡 */}
+            <div
+              key={monthKey}
+              className={`grid grid-cols-7 gap-[3px] ${
+                navDir === 'next'
+                  ? 'motion-slide-right'
+                  : navDir === 'prev'
+                  ? 'motion-slide-left'
+                  : 'motion-panel'
+              }`}
+            >
               {cells.map((cell, idx) => {
                 if (!cell.dateKey) {
                   return <div key={`empty_${idx}`} className={cellHeightClass} />;
@@ -365,23 +400,46 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                 const holiday = getHolidayInfo(cell.dateKey);
                 const hasAi = Boolean(aiReviews[cell.dateKey]);
                 const noteObj = dailyNotes[cell.dateKey];
-                const hasDiary = Boolean(
-                  noteObj && (noteObj.reflection?.trim() || noteObj.diaryTitle?.trim())
+                const hasQuickNote = Boolean(
+                  noteObj &&
+                    (noteObj.reflection?.trim() ||
+                      noteObj.diaryTitle?.trim() ||
+                      (noteObj.diaryTags && noteObj.diaryTags.length > 0))
+                );
+                const diaryObj = diaryEntries[cell.dateKey];
+                const hasBookDiary = Boolean(
+                  diaryObj &&
+                    (diaryObj.content?.trim() ||
+                      diaryObj.title?.trim() ||
+                      (diaryObj.images && diaryObj.images.length > 0))
                 );
                 const schedInfo = scheduleDaysSet.get(cell.dateKey);
                 const hasSched = Boolean(schedInfo && schedInfo.count > 0);
-                const isSelected = cell.dateKey === selectedDate;
+                const isRangeMode = Boolean(rangeStart && rangeEnd);
+                const rStart = isRangeMode ? (rangeStart! <= rangeEnd! ? rangeStart! : rangeEnd!) : '';
+                const rEnd = isRangeMode ? (rangeStart! <= rangeEnd! ? rangeEnd! : rangeStart!) : '';
+                const isRangeEdge = isRangeMode && (cell.dateKey === rStart || cell.dateKey === rEnd);
+                const isInRange = isRangeMode && cell.dateKey > rStart && cell.dateKey < rEnd;
+                const isSelected = isRangeMode ? isRangeEdge : cell.dateKey === selectedDate;
                 const isToday = cell.dateKey === todayKey;
-                const isOverBudget = dailyBudget > 0 && stat && stat.expense > dailyBudget;
+                const is3CharHoliday = Boolean(holiday && holiday.shortName.length >= 3);
+                const dayNet = stat ? Math.round((stat.income - stat.expense) * 100) / 100 : 0;
+                const hasTx = Boolean(stat && stat.count > 0);
+                // dailyBudget 保留参数兼容（日历每日数字改为：减钱绿、钱变多红）
+                void dailyBudget;
 
                 return (
                   <button
                     key={cell.dateKey}
                     type="button"
                     onClick={() => onSelectDate(cell.dateKey!)}
-                    className={`relative rounded-xl flex flex-col items-center justify-between py-1 px-0.5 transition-all cursor-pointer ${cellHeightClass}`}
+                    className={`rounded-xl flex flex-col items-center justify-between py-[2.5px] px-0 transition-all cursor-pointer select-none ${cellHeightClass}`}
                     style={{
-                      background: isSelected
+                      background: isRangeEdge
+                        ? 'var(--neon-primary)'
+                        : isInRange
+                        ? 'color-mix(in srgb, var(--neon-primary) 16%, var(--bg-card-solid))'
+                        : isSelected
                         ? 'color-mix(in srgb, var(--neon-primary) 18%, var(--bg-card-solid))'
                         : isToday
                         ? 'color-mix(in srgb, var(--neon-secondary) 10%, var(--bg-input))'
@@ -389,44 +447,21 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                       border: `1px solid ${
                         isSelected
                           ? 'var(--neon-primary)'
+                          : isInRange
+                          ? 'var(--border-strong)'
                           : isToday
                           ? 'var(--border-strong)'
                           : 'transparent'
                       }`,
                     }}
                   >
-                    {(hasAi || hasDiary || hasSched) && (
-                      <span className="absolute top-1 right-1 flex items-center gap-0.5">
-                        {hasDiary && (
-                          <span
-                            className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: '#10B981' }}
-                            title="已写时光日记"
-                          />
-                        )}
-                        {hasSched && (
-                          <span
-                            className="w-1.5 h-1.5 rounded-full"
-                            style={{
-                              backgroundColor: schedInfo?.hasAlarm ? '#E11D48' : '#0EA5E9',
-                            }}
-                            title="有行程/足迹"
-                          />
-                        )}
-                        {hasAi && (
-                          <span
-                            className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: 'var(--neon-secondary)' }}
-                            title="已保存 AI 复盘"
-                          />
-                        )}
-                      </span>
-                    )}
-
+                    {/* 第 1 层：日期数字完全居中独占，彻底杜绝被圆点遮挡 */}
                     <span
-                      className="text-xs font-bold tabular-nums leading-none mt-0.5"
+                      className="text-[12px] font-bold tabular-nums leading-none pt-[1px]"
                       style={{
-                        color: isSelected
+                        color: isRangeEdge
+                          ? 'var(--on-neon-primary)'
+                          : isSelected
                           ? 'var(--neon-primary)'
                           : isToday
                           ? 'var(--neon-secondary)'
@@ -436,43 +471,113 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                       {cell.dayNum}
                     </span>
 
-                    {holiday ? (
-                      <span
-                        className="text-[8.5px] leading-none font-semibold px-1 py-0.5 rounded truncate max-w-full"
-                        style={{
-                          color: holiday.isMajor ? 'var(--neon-warn)' : 'var(--neon-primary)',
-                          background: holiday.isMajor
-                            ? 'color-mix(in srgb, var(--neon-warn) 16%, transparent)'
-                            : 'color-mix(in srgb, var(--neon-primary) 12%, transparent)',
-                        }}
-                      >
-                        {holiday.shortName}
-                      </span>
-                    ) : (
-                      <span className="h-[10px]" />
-                    )}
-
-                    <div className="w-full text-center leading-none pb-0.5">
-                      {stat && stat.expense > 0 ? (
-                        <div
-                          className="text-[9px] font-semibold tabular-nums truncate"
+                    {/* 第 2 层：节日名（零省略完整展示 2~3 字节日，如平安夜/情人节/母亲节） */}
+                    <div className="h-[10px] w-full flex items-center justify-center overflow-visible">
+                      {holiday ? (
+                        <span
+                          className="leading-none font-semibold whitespace-nowrap rounded-[3px] px-[2px] py-[0.5px]"
                           style={{
-                            color: isOverBudget ? 'var(--neon-expense)' : 'var(--text-secondary)',
+                            fontSize: is3CharHoliday ? '8.5px' : '9px',
+                            letterSpacing: is3CharHoliday ? '-0.04em' : '0',
+                            color: isRangeEdge
+                              ? 'var(--on-neon-primary)'
+                              : holiday.isMajor
+                              ? 'var(--neon-warn)'
+                              : 'var(--neon-primary)',
+                            background: isRangeEdge
+                              ? 'rgba(255,255,255,0.2)'
+                              : holiday.isMajor
+                              ? 'color-mix(in srgb, var(--neon-warn) 14%, transparent)'
+                              : 'color-mix(in srgb, var(--neon-primary) 10%, transparent)',
                           }}
                         >
-                          -{formatCompactMoney(stat.expense)}
-                        </div>
-                      ) : stat && stat.income > 0 ? (
-                        <div
-                          className="text-[9px] font-semibold tabular-nums truncate"
-                          style={{ color: 'var(--neon-income)' }}
+                          {holiday.shortName}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {/* 第 3 层：当日净额（减钱=绿色，钱变多了=红色） */}
+                    <div className="h-[10px] w-full flex items-center justify-center px-[1px]">
+                      {hasTx && dayNet < 0 ? (
+                        <span
+                          className="text-[8.5px] font-bold tabular-nums leading-none whitespace-nowrap"
+                          style={{
+                            letterSpacing: '-0.03em',
+                            color: isRangeEdge ? 'var(--on-neon-primary)' : '#059669',
+                          }}
                         >
-                          +{formatCompactMoney(stat.income)}
-                        </div>
+                          -{formatCompactMoney(Math.abs(dayNet))}
+                        </span>
+                      ) : hasTx && dayNet > 0 ? (
+                        <span
+                          className="text-[8.5px] font-bold tabular-nums leading-none whitespace-nowrap"
+                          style={{
+                            letterSpacing: '-0.03em',
+                            color: isRangeEdge ? 'var(--on-neon-primary)' : '#E11D48',
+                          }}
+                        >
+                          +{formatCompactMoney(dayNet)}
+                        </span>
+                      ) : hasTx ? (
+                        <span
+                          className="text-[8.5px] font-semibold tabular-nums leading-none"
+                          style={{
+                            color: isRangeEdge ? 'var(--on-neon-primary)' : 'var(--text-muted)',
+                          }}
+                        >
+                          0
+                        </span>
                       ) : (
-                        <div className="text-[9px] opacity-30" style={{ color: 'var(--text-muted)' }}>
+                        <span
+                          className="text-[8px] leading-none opacity-25"
+                          style={{ color: isRangeEdge ? 'var(--on-neon-primary)' : 'var(--text-muted)' }}
+                        >
                           ·
-                        </div>
+                        </span>
+                      )}
+                    </div>
+
+                    {/* 第 4 层：底部独立微点条（绘本日记/随记/行程/闹钟/AI 整齐排列于底边，绝不侵入数字行） */}
+                    <div className="h-[4px] flex items-center justify-center gap-[2.5px]">
+                      {hasBookDiary && (
+                        <span
+                          className="w-[4px] h-[4px] rounded-full"
+                          style={{
+                            backgroundColor: isRangeEdge ? 'rgba(255,255,255,0.92)' : '#F59E0B',
+                          }}
+                          title="已写绘本日记"
+                        />
+                      )}
+                      {hasQuickNote && (
+                        <span
+                          className="w-[4px] h-[4px] rounded-full"
+                          style={{
+                            backgroundColor: isRangeEdge ? 'rgba(255,255,255,0.92)' : '#10B981',
+                          }}
+                          title="已写随记"
+                        />
+                      )}
+                      {hasSched && (
+                        <span
+                          className="w-[4px] h-[4px] rounded-full"
+                          style={{
+                            backgroundColor: isRangeEdge
+                              ? 'rgba(255,255,255,0.92)'
+                              : schedInfo?.hasAlarm
+                              ? '#EF4444'
+                              : '#0EA5E9',
+                          }}
+                          title="有行程/足迹"
+                        />
+                      )}
+                      {hasAi && (
+                        <span
+                          className="w-[4px] h-[4px] rounded-full"
+                          style={{
+                            backgroundColor: isRangeEdge ? 'rgba(255,255,255,0.92)' : '#8B5CF6',
+                          }}
+                          title="已保存 AI 复盘"
+                        />
                       )}
                     </div>
                   </button>
@@ -483,27 +588,31 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
         )}
       </div>
 
-      {/* 底部图例 */}
-      <div className="flex items-center justify-between text-[10px] px-1 gap-2 flex-wrap" style={{ color: 'var(--text-muted)' }}>
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <span className="inline-flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full" style={{ background: '#10B981' }} />
-            日记
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full" style={{ background: '#0EA5E9' }} />
-            行程
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full" style={{ background: '#E11D48' }} />
-            闹钟提醒
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full" style={{ background: 'var(--neon-secondary)' }} />
-            AI复盘
-          </span>
-        </div>
-        <span>点年月可跳转未来/过去</span>
+      {/* 底部紧致图例（简洁左齐，彻底避让右下角悬浮快记按钮） */}
+      <div
+        className="flex items-center gap-2.5 text-[9.5px] px-1 flex-wrap leading-none pt-0.5"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <span className="inline-flex items-center gap-1">
+          <span className="w-[5px] h-[5px] rounded-full" style={{ background: '#F59E0B' }} />
+          日记
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="w-[5px] h-[5px] rounded-full" style={{ background: '#10B981' }} />
+          随记
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="w-[5px] h-[5px] rounded-full" style={{ background: '#0EA5E9' }} />
+          行程
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="w-[5px] h-[5px] rounded-full" style={{ background: '#EF4444' }} />
+          闹钟
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="w-[5px] h-[5px] rounded-full" style={{ background: '#8B5CF6' }} />
+          AI
+        </span>
       </div>
     </div>
   );

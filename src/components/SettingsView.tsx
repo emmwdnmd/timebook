@@ -1,18 +1,22 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BatteryCharging,
   BellRing,
+  BookOpen,
   Camera,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Copy,
   Cpu,
   Download,
+  ExternalLink,
   FileUp,
   Fingerprint,
   FolderArchive,
+  Loader2,
   Lock,
+  Mail,
   MessageSquareText,
   Palette,
   Play,
@@ -36,9 +40,13 @@ import {
 } from '../types/ledger';
 import { THEME_PRESETS } from '../themes/presets';
 import { parseRawEventOffline } from '../services/parserEngine';
+import { SafeDeleteModal } from './SafeDeleteModal';
 import {
   authenticateWithBiometric,
+  CaptureDiagnosticsInfo,
   checkBiometricSupport,
+  getCaptureDiagnosticsNative,
+  nativeHttpGetText,
   openAppDetailsSettings,
   openNotificationSettings,
   openOverlaySettings,
@@ -49,6 +57,7 @@ import {
 } from '../services/nativeBridge';
 
 interface SettingsViewProps {
+  isActive?: boolean;
   settings: AppSettings;
   rules: ParseRule[];
   categories: Category[];
@@ -68,6 +77,7 @@ interface SettingsViewProps {
   onImportBackup: (file: File) => void;
   onLoadDemoData: () => void;
   onClearAllTransactions: () => void;
+  onOpenOnboarding?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -79,7 +89,66 @@ function escapeRegexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const APP_VERSION = '1.0.0';
+const APP_BUILD_CODE = 52;
+const AUTHOR_FEEDBACK_EMAIL = '2019657820@qq.com';
+// 仅用于静默检测新版本发布，界面上绝不裸露展示仓库地址
+const UPDATE_CHECK_ENDPOINT = 'https://api.github.com/repos/emmwdnmd/timebook/releases/latest';
+
+function getBrandKeepAliveTip(manufacturer?: string, brand?: string): {
+  brandLabel: string;
+  steps: string;
+} {
+  const m = `${manufacturer || ''} ${brand || ''}`.toLowerCase();
+  if (m.includes('xiaomi') || m.includes('redmi') || m.includes('poco')) {
+    return {
+      brandLabel: '小米 / Redmi（HyperOS / MIUI）',
+      steps: '点右侧「应用保活」→ 开启「自启动」与「其他权限 → 后台弹出界面」，省电策略选「无限制」。',
+    };
+  }
+  if (m.includes('huawei') || m.includes('honor')) {
+    return {
+      brandLabel: '华为 / 荣耀（HarmonyOS / MagicOS）',
+      steps: '系统设置 → 应用启动管理 → 关闭「时光记本」自动管理，勾选「允许自启动 + 允许后台活动」。',
+    };
+  }
+  if (m.includes('oppo') || m.includes('oneplus') || m.includes('realme')) {
+    return {
+      brandLabel: 'OPPO / 一加 / 真我（ColorOS）',
+      steps: '点右侧「应用保活」→ 耗电管理开启「允许后台运行 + 允许自启动」，并在多任务界面下拉锁定。',
+    };
+  }
+  if (m.includes('vivo') || m.includes('iqoo')) {
+    return {
+      brandLabel: 'vivo / iQOO（OriginOS）',
+      steps: '点右侧「应用保活」→ 电池选「允许后台高耗电」，权限中开启「自启动」与「悬浮窗」。',
+    };
+  }
+  if (m.includes('samsung')) {
+    return {
+      brandLabel: '三星（One UI）',
+      steps: '电池 → 后台使用限制 → 将「时光记本」加入「不受限制 / 永不休眠应用」。',
+    };
+  }
+  return {
+    brandLabel: '全安卓通用保活建议',
+    steps: '授予电池优化白名单 + 自启动权限；若个别系统后台受限，也可随时用「下拉快捷磁贴」或相册「分享 → 时光记本」秒识账单。',
+  };
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
+}
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  isActive = true,
   settings,
   rules,
   categories,
@@ -99,9 +168,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onImportBackup,
   onLoadDemoData,
   onClearAllTransactions,
+  onOpenOnboarding,
   onNotify,
 }) => {
-  // 手风琴折叠状态：默认全部收起，一屏看清所有设置项，点击哪个展开哪个，告别长页面滑太累！
+  // 手风琴折叠状态：默认全部收起，离开设置栏再返回时自动复位收起！
   const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
     theme: false,
     auto: false,
@@ -109,6 +179,94 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     budget: false,
     data: false,
   });
+
+  // 版本检查更新状态 + 3 秒冷静期防呆弹窗状态
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [confirmClearTxModal, setConfirmClearTxModal] = useState(false);
+  const [pendingDeleteRule, setPendingDeleteRule] = useState<ParseRule | null>(null);
+  const [updateCheckResult, setUpdateCheckResult] = useState<{
+    status: 'idle' | 'latest' | 'available' | 'offline';
+    latestTag?: string;
+    releaseUrl?: string;
+    summary?: string;
+  }>({ status: 'idle' });
+
+  useEffect(() => {
+    if (!isActive) {
+      setOpenSections({
+        theme: false,
+        auto: false,
+        rules: false,
+        budget: false,
+        data: false,
+      });
+      setDiagOpen(false);
+      setShowAddRule(false);
+      setConfirmClearTxModal(false);
+      setPendingDeleteRule(null);
+    }
+  }, [isActive]);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await nativeHttpGetText(UPDATE_CHECK_ENDPOINT, 8000);
+      if (res.status === 200 && res.body) {
+        const data = JSON.parse(res.body) as {
+          tag_name?: string;
+          html_url?: string;
+          name?: string;
+        };
+        const tag = (data.tag_name || '').trim();
+        if (tag && compareSemver(tag, APP_VERSION) > 0) {
+          setUpdateCheckResult({
+            status: 'available',
+            latestTag: tag,
+            releaseUrl: data.html_url || '',
+            summary: data.name || `发现新版本 ${tag}，建议更新体验`,
+          });
+          onNotify(`发现新版本 ${tag}`);
+        } else {
+          setUpdateCheckResult({
+            status: 'latest',
+            latestTag: tag || `v${APP_VERSION}`,
+            summary: `当前 v${APP_VERSION} 已是最新版本`,
+          });
+          onNotify(`当前 v${APP_VERSION} 已是最新版本`);
+        }
+      } else {
+        setUpdateCheckResult({
+          status: 'latest',
+          latestTag: `v${APP_VERSION}`,
+          summary: `当前 v${APP_VERSION} 已是最新版本`,
+        });
+        onNotify(`当前 v${APP_VERSION} 已是最新版本`);
+      }
+    } catch {
+      setUpdateCheckResult({
+        status: 'offline',
+        summary: '当前处于离线状态，联网后可随时检测新版本',
+      });
+      onNotify('当前离线，联网后可检查版本更新');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleCopyAuthorEmail = async () => {
+    try {
+      await navigator.clipboard.writeText(AUTHOR_FEEDBACK_EMAIL);
+      onNotify(`已复制反馈邮箱 ${AUTHOR_FEEDBACK_EMAIL}`);
+    } catch {
+      onNotify(`反馈邮箱：${AUTHOR_FEEDBACK_EMAIL}`);
+    }
+  };
+
+  const brandGuide = getBrandKeepAliveTip(
+    permStatus.deviceManufacturer,
+    permStatus.deviceBrand
+  );
 
   const toggleSection = (key: SectionKey) => {
     // 手风琴互斥展开：打开一项时自动收起其他项，始终保持页面短小清爽不累手！
@@ -129,8 +287,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [bioStatusText, setBioStatusText] = useState<string>('');
   const [bioChecking, setBioChecking] = useState(false);
 
+  // 三指截屏后台监听自检日志（按需展开）
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagInfo, setDiagInfo] = useState<CaptureDiagnosticsInfo | null>(null);
+
+  const loadCaptureDiagnostics = async () => {
+    const info = await getCaptureDiagnosticsNative();
+    setDiagInfo(info);
+  };
+
   // 规则测试模拟器
-  const [simSender, setSimSender] = useState('95555');
+  const [simSender] = useState('95555');
   const [simText, setSimText] = useState(
     '【招商银行】您尾号8821储蓄卡12月24日18:15在瑞幸咖啡消费人民币19.90元，余额2560.10元。'
   );
@@ -326,7 +493,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
         <div className="shrink-0" style={{ color: 'var(--text-muted)' }}>
-          {isOpen ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
+          <ChevronDown
+            size={17}
+            className="transition-transform duration-200"
+            style={{ transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)' }}
+          />
         </div>
       </button>
     );
@@ -434,7 +605,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           `当前：${activeTheme.name} · 霓虹发光${settings.showNeonGlow ? '开' : '关'}`
         )}
         {openSections.theme && (
-          <div className="px-4 pb-4 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="motion-expand px-4 pb-4 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             <div className="flex items-center justify-between pt-3 text-xs">
               <span style={{ color: 'var(--text-secondary)' }}>启用霓虹微光特效</span>
               <input
@@ -511,9 +682,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             : '通知监听 / 银行短信回溯 / 三指截屏离线 OCR 识账'
         )}
         {openSections.auto && (
-          <div className="px-4 pb-4 pt-3 space-y-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="motion-expand px-4 pb-4 pt-3 space-y-2.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             <div className="flex items-center justify-between text-[11px]">
-              <span style={{ color: 'var(--text-muted)' }}>全通道无需无障碍 · 适配 iQOO/OriginOS</span>
+              <span style={{ color: 'var(--text-muted)' }}>全通道无需无障碍 · 适配主流安卓全机型</span>
               <button
                 type="button"
                 onClick={onRefreshPermissions}
@@ -524,6 +695,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 刷新
               </button>
             </div>
+
+            {/* Android 14+ 「仅允许部分照片」暗坑拦截警告 */}
+            {permStatus.mediaImagesPartialOnly && (
+              <div
+                className="p-2.5 rounded-xl flex items-start justify-between gap-2 text-[11px]"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-warn) 14%, var(--bg-card-solid))',
+                  border: '1px solid var(--neon-warn)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <div className="flex items-start gap-1.5 min-w-0 leading-relaxed">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--neon-warn)' }} />
+                  <span>
+                    当前仅授予了「部分照片」权限，新截屏无法自动识别！请在系统权限 → 照片和视频中改为<strong>「始终全部允许」</strong>。
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (permStatus.isNativeAndroid) await openAppDetailsSettings();
+                  }}
+                  className="px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 whitespace-nowrap cursor-pointer"
+                  style={{ background: 'var(--neon-warn)', color: '#FFFFFF' }}
+                >
+                  去修改
+                </button>
+              </div>
+            )}
 
             {/* 核心推荐：三指截屏自动识账（离线 OCR + 免费智谱视觉精识，完全无需无障碍） */}
             <div
@@ -638,7 +838,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     测试识别最近截屏
                   </button>
                 )}
+
+                {permStatus.isNativeAndroid && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = !diagOpen;
+                      setDiagOpen(next);
+                      if (next) await loadCaptureDiagnostics();
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                    style={{
+                      background: 'var(--bg-card-solid)',
+                      color: 'var(--text-secondary)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    {diagOpen ? '收起自检' : '监听自检'}
+                  </button>
+                )}
               </div>
+
+              {diagOpen && (
+                <div
+                  className="motion-expand p-2.5 rounded-xl text-[10.5px] space-y-1.5"
+                  style={{
+                    background: 'var(--bg-card-solid)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                      后台监听自检状态
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void loadCaptureDiagnostics()}
+                      className="text-[10px] font-semibold cursor-pointer"
+                      style={{ color: 'var(--neon-primary)' }}
+                    >
+                      刷新日志
+                    </button>
+                  </div>
+                  {diagInfo ? (
+                    <>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                        <span>服务：{diagInfo.serviceRunning ? '运行中 ✓' : '未运行 ✗'}</span>
+                        <span>相册通道：{diagInfo.mediaObserverActive ? '开 ✓' : '关 ✗'}</span>
+                        <span>直连目录：{diagInfo.watchedDirsCount} 个</span>
+                      </div>
+                      {diagInfo.logs.length > 0 ? (
+                        <div className="space-y-0.5 font-mono text-[10px] pt-1" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                          {diagInfo.logs.slice().reverse().map((line, i) => (
+                            <div key={i} className="break-all" style={{ color: 'var(--text-muted)' }}>
+                              {line}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div style={{ color: 'var(--text-muted)' }}>暂无截屏事件记录</div>
+                      )}
+                    </>
+                  ) : (
+                    <div style={{ color: 'var(--text-muted)' }}>正在读取原生监听状态…</div>
+                  )}
+                </div>
+              )}
 
               <label
                 className="flex items-center justify-between gap-2 text-[11px] pt-2 cursor-pointer"
@@ -740,60 +1006,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
 
-            {/* 电池白名单 + 国产系统保活直达 */}
+            {/* 电池白名单 + 智能按机型展示保活引导 */}
             <div
-              className="p-3 rounded-2xl flex items-center justify-between gap-2"
+              className="p-3 rounded-2xl space-y-2"
               style={{ background: 'var(--bg-input)' }}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <BatteryCharging size={16} className="shrink-0" style={{ color: 'var(--neon-warn)' }} />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                    后台保活（防 OriginOS 休眠）
-                  </div>
-                  <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                    允许后台高耗电 + 自启动，保证截屏与通知不中断
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <BatteryCharging size={16} className="shrink-0" style={{ color: 'var(--neon-warn)' }} />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      后台保活（防系统休眠杀进程）
+                    </div>
+                    <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                      {brandGuide.brandLabel}
+                    </div>
                   </div>
                 </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!permStatus.isNativeAndroid) {
+                        onNotify('安装到安卓手机后可一键申请加入电池白名单');
+                        return;
+                      }
+                      await requestIgnoreBatteryOptimizations();
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                    style={{
+                      background: permStatus.ignoringBatteryOptimizations
+                        ? 'color-mix(in srgb, var(--neon-income) 18%, transparent)'
+                        : 'var(--bg-card-solid)',
+                      color: permStatus.ignoringBatteryOptimizations
+                        ? 'var(--neon-income)'
+                        : 'var(--text-primary)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    {permStatus.ignoringBatteryOptimizations ? '白名单✓' : '白名单'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!permStatus.isNativeAndroid) return;
+                      await openAppDetailsSettings();
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                    style={{
+                      background: 'var(--bg-card-solid)',
+                      color: 'var(--neon-warn)',
+                      border: '1px solid color-mix(in srgb, var(--neon-warn) 45%, transparent)',
+                    }}
+                  >
+                    应用保活
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!permStatus.isNativeAndroid) {
-                      onNotify('安装到安卓手机后可一键申请加入电池白名单');
-                      return;
-                    }
-                    await requestIgnoreBatteryOptimizations();
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
-                  style={{
-                    background: permStatus.ignoringBatteryOptimizations
-                      ? 'color-mix(in srgb, var(--neon-income) 18%, transparent)'
-                      : 'var(--bg-card-solid)',
-                    color: permStatus.ignoringBatteryOptimizations
-                      ? 'var(--neon-income)'
-                      : 'var(--text-primary)',
-                    border: '1px solid var(--border-subtle)',
-                  }}
-                >
-                  {permStatus.ignoringBatteryOptimizations ? '白名单✓' : '白名单'}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!permStatus.isNativeAndroid) return;
-                    await openAppDetailsSettings();
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
-                  style={{
-                    background: 'var(--bg-card-solid)',
-                    color: 'var(--neon-warn)',
-                    border: '1px solid color-mix(in srgb, var(--neon-warn) 45%, transparent)',
-                  }}
-                >
-                  应用保活
-                </button>
+              <div
+                className="text-[10.5px] leading-relaxed px-2.5 py-1.5 rounded-xl"
+                style={{
+                  background: 'var(--bg-card-solid)',
+                  color: 'var(--text-secondary)',
+                  border: '1px dashed var(--border-subtle)',
+                }}
+              >
+                💡 {brandGuide.steps}
               </div>
             </div>
 
@@ -852,7 +1130,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           `已启 ${enabledRulesCount}/${rules.length} 条规则 · 支持大白话新增`
         )}
         {openSections.rules && (
-          <div className="px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             {/* 短信测试区 */}
             <div
               className="p-3 rounded-2xl space-y-2"
@@ -920,7 +1198,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {showAddRule && (
               <div
-                className="p-3.5 rounded-2xl space-y-2.5"
+                className="motion-expand p-3.5 rounded-2xl space-y-2.5"
                 style={{ background: 'var(--bg-input)', border: '1px solid var(--border-strong)' }}
               >
                 <div className="flex items-center justify-between">
@@ -1141,9 +1419,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {r.isCustom && (
                       <button
                         type="button"
-                        onClick={() => onDeleteRule(r.id)}
+                        onClick={() => setPendingDeleteRule(r)}
                         className="p-1 cursor-pointer"
                         style={{ color: 'var(--neon-expense)' }}
+                        title="删除自定义规则"
                       >
                         <Trash2 size={13} />
                       </button>
@@ -1165,7 +1444,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           `月预算 ${settings.currencySymbol}${settings.monthlyBudget} · 日预算 ${settings.currencySymbol}${settings.dailyBudget} · ${settings.dedupWindowSeconds}秒去重`
         )}
         {openSections.budget && (
-          <div className="px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -1236,7 +1515,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           '微信/支付宝 CSV · JSON 全量备份 · iOS 快捷指令'
         )}
         {openSections.data && (
-          <div className="px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -1329,15 +1608,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <button
               type="button"
-              onClick={onClearAllTransactions}
-              className="w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+              onClick={() => setConfirmClearTxModal(true)}
+              className="w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors"
               style={{
                 background: 'color-mix(in srgb, var(--neon-expense) 12%, transparent)',
                 color: 'var(--neon-expense)',
-                border: '1px solid color-mix(in srgb, var(--neon-expense) 34%, transparent)',
+                border: '1px solid color-mix(in srgb, var(--neon-expense) 38%, transparent)',
               }}
             >
-              清空所有交易流水（保留自定义分类与萌宠）
+              清空所有交易流水（保留自定义分类、日记与萌宠）
             </button>
 
             <input
@@ -1365,6 +1644,186 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* 6. 关于时光记本 · 当前版本检查更新与联系作者（隐藏仓库地址保护隐私） */}
+      <div className="neon-card p-3.5 space-y-3">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="./icon-512.png"
+              alt="时光记本"
+              className="w-10 h-10 rounded-2xl object-cover shrink-0 shadow-sm"
+              style={{ border: '1px solid var(--border-subtle)' }}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                  时光记本
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums"
+                  style={{
+                    background: 'color-mix(in srgb, var(--neon-primary) 14%, var(--bg-input))',
+                    color: 'var(--neon-primary)',
+                  }}
+                >
+                  v{APP_VERSION}
+                </span>
+                <span className="text-[10px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                  Build {APP_BUILD_CODE}
+                </span>
+              </div>
+              <div className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+                纯离线自动记账 · 手绘日记 · 3D 萌宠
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={handleCheckUpdate}
+            className="px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 active:scale-95 transition-transform disabled:opacity-60"
+            style={{
+              background: 'var(--neon-primary)',
+              color: 'var(--on-neon-primary)',
+            }}
+          >
+            {checkingUpdate ? (
+              <Loader2 size={12} className="animate-spin" />
+            ) : (
+              <RefreshCw size={12} />
+            )}
+            <span>{checkingUpdate ? '检测中' : '检查更新'}</span>
+          </button>
+        </div>
+
+        {updateCheckResult.status !== 'idle' && (
+          <div
+            className="motion-expand px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-[11px]"
+            style={{
+              background:
+                updateCheckResult.status === 'available'
+                  ? 'color-mix(in srgb, var(--neon-income) 12%, var(--bg-input))'
+                  : 'var(--bg-input)',
+              border: `1px solid ${
+                updateCheckResult.status === 'available'
+                  ? 'var(--neon-income)'
+                  : 'var(--border-subtle)'
+              }`,
+            }}
+          >
+            <span
+              className="min-w-0 leading-snug"
+              style={{
+                color:
+                  updateCheckResult.status === 'available'
+                    ? 'var(--neon-income)'
+                    : 'var(--text-secondary)',
+              }}
+            >
+              {updateCheckResult.summary}
+            </span>
+            {updateCheckResult.status === 'available' && updateCheckResult.releaseUrl && (
+              <a
+                href={updateCheckResult.releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 whitespace-nowrap"
+                style={{
+                  background: 'var(--bg-card-solid)',
+                  color: 'var(--neon-primary)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                <span>获取新版</span>
+                <ExternalLink size={10} />
+              </a>
+            )}
+          </div>
+        )}
+
+        {/* 联系作者 · 问题反馈与功能引导 */}
+        <div
+          className="pt-2.5 space-y-2"
+          style={{ borderTop: '1px solid var(--border-subtle)' }}
+        >
+          <div
+            className="px-3 py-2.5 rounded-2xl flex items-center justify-between gap-2"
+            style={{ background: 'var(--bg-input)' }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Mail size={15} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                  联系作者 · 问题反馈
+                </div>
+                <div className="text-[10.5px] font-mono truncate" style={{ color: 'var(--text-secondary)' }}>
+                  {AUTHOR_FEEDBACK_EMAIL}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyAuthorEmail}
+              className="px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap active:scale-95 transition-transform"
+              style={{
+                background: 'var(--bg-card-solid)',
+                color: 'var(--neon-primary)',
+                border: '1px solid var(--border-strong)',
+              }}
+            >
+              <Copy size={11} />
+              <span>复制邮箱</span>
+            </button>
+          </div>
+
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={onOpenOnboarding}
+              className="w-full py-1.5 rounded-xl text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{
+                background: 'var(--bg-input)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <BookOpen size={12} />
+              <span>查看新手功能引导</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 3 秒冷静期防呆弹窗：清空当前账本全部流水 */}
+      <SafeDeleteModal
+        open={confirmClearTxModal}
+        title="确定要清空当前账本全部流水吗？"
+        targetSummary="当前账本的所有收支交易记录将被永久清空"
+        description="自定义分类、手绘日记与 3D 萌宠数据将会保留。强烈建议清空前先「导出备份 JSON」。"
+        confirmLabel="确认清空"
+        onCancel={() => setConfirmClearTxModal(false)}
+        onConfirm={() => {
+          setConfirmClearTxModal(false);
+          onClearAllTransactions();
+        }}
+      />
+
+      {/* 3 秒冷静期防呆弹窗：删除自定义识别规则 */}
+      <SafeDeleteModal
+        open={Boolean(pendingDeleteRule)}
+        title="确定要删除这条识别规则吗？"
+        targetSummary={pendingDeleteRule ? `规则「${pendingDeleteRule.name}」` : undefined}
+        description="删除后该自定义短信/通知识别规则将立即失效，需手动重新创建。"
+        onCancel={() => setPendingDeleteRule(null)}
+        onConfirm={() => {
+          if (pendingDeleteRule) {
+            onDeleteRule(pendingDeleteRule.id);
+            onNotify(`已删除规则「${pendingDeleteRule.name}」`);
+          }
+          setPendingDeleteRule(null);
+        }}
+      />
     </div>
   );
 };

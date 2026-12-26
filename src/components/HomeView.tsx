@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronDown,
@@ -35,6 +35,8 @@ import { DatePickerModal } from './DatePickerModal';
 import { openSourceSmsNative } from '../services/nativeBridge';
 
 interface HomeViewProps {
+  isActive?: boolean;
+  todayDateKey?: string;
   transactions: Transaction[];
   activeBook: LedgerBook;
   categories: Category[];
@@ -65,6 +67,8 @@ const SOURCE_LABELS: Record<TransactionSource, { text: string; color: string }> 
 };
 
 export const HomeView: React.FC<HomeViewProps> = ({
+  isActive = true,
+  todayDateKey,
   transactions,
   activeBook,
   categories,
@@ -82,16 +86,35 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenAutoSettings,
   onOpenBookModal,
 }) => {
-  const todayKey = formatDateKey(Date.now());
+  const todayKey = todayDateKey || formatDateKey(Date.now());
+  const prevTodayKeyRef = useRef(todayKey);
   const [monthOffset, setMonthOffset] = useState(0);
   // 进入 APP 默认展示「只看当日」，随时可一键切「整月视图」或点日历选任意一天
   const [selectedDayKey, setSelectedDayKey] = useState<string | null>(todayKey);
+
+  // 跨午夜 0 点且用户当时处于「今日」视图时，自动切换至新的一天
+  useEffect(() => {
+    if (prevTodayKeyRef.current !== todayKey) {
+      const prevToday = prevTodayKeyRef.current;
+      prevTodayKeyRef.current = todayKey;
+      setSelectedDayKey((cur) => (cur === prevToday ? todayKey : cur));
+    }
+  }, [todayKey]);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [filterType, setFilterType] = useState<'all' | 'expense' | 'income' | 'auto'>('all');
   const [searchText, setSearchText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 切走再返回「流水」栏时，自动收起展开的搜索栏、快捷工具栏等面板，保持初始清爽态
+  useEffect(() => {
+    if (!isActive) {
+      setSearchOpen(false);
+      setToolsOpen(false);
+      setCalendarOpen(false);
+    }
+  }, [isActive]);
 
   const currentMonthDate = useMemo(() => {
     const now = new Date();
@@ -217,20 +240,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
           )}
 
-          {/* 今日 / 整月紧凑合体切换胶囊 */}
+          {/* 今日 / 整月紧凑合体切换胶囊（弹性滑动底块） */}
           <div
-            className="flex items-center p-0.5 rounded-xl text-[11px] font-semibold"
+            className="relative grid grid-cols-2 p-0.5 rounded-xl text-[11px] font-semibold"
             style={{
               background: 'var(--bg-card)',
               border: '1px solid var(--border-subtle)',
             }}
           >
+            <div
+              className="seg-indicator absolute top-0.5 bottom-0.5 left-0.5 rounded-lg pointer-events-none"
+              style={{
+                width: 'calc((100% - 4px) / 2)',
+                transform: `translateX(${selectedDayKey === null ? 100 : 0}%)`,
+                opacity: selectedDayKey === todayKey || selectedDayKey === null ? 1 : 0,
+                background: 'var(--neon-primary)',
+              }}
+            />
             <button
               type="button"
               onClick={() => setSelectedDayKey(todayKey)}
-              className="px-2 py-1 rounded-lg cursor-pointer transition-colors"
+              className="relative z-10 px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap"
               style={{
-                background: selectedDayKey === todayKey ? 'var(--neon-primary)' : 'transparent',
                 color: selectedDayKey === todayKey ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
               }}
             >
@@ -239,9 +270,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <button
               type="button"
               onClick={() => setSelectedDayKey(null)}
-              className="px-2 py-1 rounded-lg cursor-pointer transition-colors"
+              className="relative z-10 px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap"
               style={{
-                background: selectedDayKey === null ? 'var(--neon-primary)' : 'transparent',
                 color: selectedDayKey === null ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
               }}
             >
@@ -274,7 +304,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* 仅当查看整月或选定历史单日时才展示的月份/日期微条（平时零占位！） */}
       {(!selectedDayKey || selectedDayKey !== todayKey) && (
-        <div className="flex items-center justify-between px-1">
+        <div className="motion-expand flex items-center justify-between px-1">
           {!selectedDayKey ? (
             <div
               className="flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold tabular-nums"
@@ -332,7 +362,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* 2. 紧凑霓虹资产主卡 */}
       <div className="neon-card-accent p-4 relative overflow-hidden">
-        <div className="flex items-start justify-between gap-2">
+        <div key={selectedDayKey || activeMonthKey} className="motion-pop flex items-start justify-between gap-2">
           <div>
             <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
               <span>{selectedDayKey ? `${selectedDayKey} 支出` : '本月总支出'}</span>
@@ -500,7 +530,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {/* 按需展开的搜索框 */}
         {(searchOpen || searchText) && (
           <div
-            className="flex items-center gap-2 px-3 py-2 rounded-xl"
+            className="motion-expand flex items-center gap-2 px-3 py-2 rounded-xl"
             style={{
               background: 'var(--bg-card)',
               border: '1px solid var(--border-strong)',
@@ -530,7 +560,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* 按需展开的工具抽屉（收起自动抓账状态与 CSV 导入） */}
         {toolsOpen && (
-          <div className="neon-card p-3 flex items-center justify-between gap-2">
+          <div className="motion-expand neon-card p-3 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
@@ -591,7 +621,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* 按天分组的收支流水 */}
       {groupedByDate.length === 0 ? (
-        <div className="neon-card p-8 text-center">
+        <div key={`empty_${selectedDayKey || activeMonthKey}_${filterType}`} className="motion-panel neon-card p-8 text-center">
           <div className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
             {selectedDayKey ? `${selectedDayKey} 暂无交易记录` : '本月暂无符合条件的交易记录'}
           </div>
@@ -600,8 +630,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="space-y-3">
-          {groupedByDate.map(([dateKey, items]) => {
+        <div key={`list_${selectedDayKey || activeMonthKey}_${filterType}`} className="motion-panel space-y-3">
+          {groupedByDate.map(([dateKey, items], groupIdx) => {
             const dayExp = items
               .filter((i) => i.type === 'expense')
               .reduce((s, i) => s + i.amount, 0);
@@ -612,7 +642,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
             const dayHoliday = getHolidayInfo(dateKey);
 
             return (
-              <div key={dateKey} className="neon-card overflow-hidden">
+              <div
+                key={dateKey}
+                className="neon-card overflow-hidden motion-stagger-item"
+                style={{ animationDelay: `${Math.min(groupIdx, 4) * 26}ms` }}
+              >
                 <div
                   className="px-4 py-2.5 flex items-center justify-between text-[11px]"
                   style={{

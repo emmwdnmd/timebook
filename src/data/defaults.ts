@@ -132,12 +132,15 @@ export function createDefaultPetState(now = Date.now()): PetState {
   return {
     name: '小时',
     species: 'shiba',
-    foodCount: 3, // 新手赠送 3 份香脆肉骨头
+    foodCount: 1, // 新手赠送 1 份香脆肉骨头（背包上限 2 份）
     coins: 40, // 赠送 40 时光币可直接体验换装
     exp: 10,
     lastFedAt: now,
+    fullnessBase: 100,
+    lastFoodEarnedDateKey: '',
     lastCheckedDateKey: '',
     lastTxRewardDateKey: '',
+    reviveStreakDates: [],
     streakDays: 1,
     adoptedAt: now,
     reviveCount: 0,
@@ -154,7 +157,7 @@ export function createDefaultPetState(now = Date.now()): PetState {
       {
         id: 'pet_welcome',
         role: 'pet',
-        text: '汪呜～主人你好呀！我是你在时光记本里的 3D 元气小柴「小时」🐕 记得每天记账或核对账单来喂我吃肉骨头哦，摸摸我的头我会开飞机耳摇尾巴，2天不喂我会虚弱趴睡，3天不喂我就会饿晕嗝屁啦！',
+        text: '汪呜～主人你好呀！我是你在时光记本里的 3D 元气小柴「小时」🐕 每天记账或无消费核对只能领 1 份肉骨头（最多囤 2 份），每 24 小时我会掉 50% 饱食度，满 48 小时不喂就会直接饿晕哦！如果不小心饿晕了，需要主人连续记账 5 天点亮星石才能唤醒我，我们一起坚持每天记账吧✨',
         timestamp: now,
       },
     ],
