@@ -38,6 +38,7 @@ import androidx.annotation.NonNull;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.fragment.app.FragmentActivity;
 
 import com.getcapacitor.JSArray;
@@ -55,6 +56,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -62,13 +64,16 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -118,6 +123,8 @@ public class AutoLedgerPlugin extends Plugin {
     private static final Pattern AMOUNT_NUM = Pattern.compile("\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?");
 
     private final ExecutorService networkExecutor = Executors.newCachedThreadPool();
+    private final AtomicBoolean apkDownloadCancelled = new AtomicBoolean(false);
+    private final AtomicReference<HttpURLConnection> activeApkConn = new AtomicReference<>(null);
     private LanSyncServer lanSyncServer;
 
     @Override
@@ -858,6 +865,383 @@ public class AutoLedgerPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("打开外部链接失败：" + e.getMessage());
         }
+    }
+
+    @PluginMethod
+    public void canInstallPackages(PluginCall call) {
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                || getContext().getPackageManager().canRequestPackageInstalls();
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openInstallPermissionSettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getContext().getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+            }
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("无法打开安装权限设置：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void cancelApkDownload(PluginCall call) {
+        apkDownloadCancelled.set(true);
+        HttpURLConnection conn = activeApkConn.getAndSet(null);
+        if (conn != null) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+            }
+        }
+        call.resolve();
+    }
+
+    /**
+     * 应用内多线路加速流式下载 APK：
+     * - 自动轮询多条国内高速镜像 + 官方直链；
+     * - 手动处理跨协议 301/302/307/308 重定向；
+     * - 首块校验 ZIP/APK 魔数 PK\x03\x04（瞬间拦截报错 HTML 页并秒切下一线路）；
+     * - 边下边算 SHA-256 防篡改校验，并通过 apkDownloadProgress 实时回传进度与网速！
+     */
+    @PluginMethod
+    public void downloadApkUpdate(PluginCall call) {
+        final JSArray urlsArr = call.getArray("urls");
+        final JSArray labelsArr = call.getArray("labels");
+        final String rawFileName = call.getString("fileName", "TimeBook-update.apk");
+        final String expectedSha256 = call.getString("expectedSha256", "").trim().toLowerCase(Locale.US);
+        final long expectedSize = call.getLong("expectedSize", 0L);
+
+        final List<String> urlList = new ArrayList<>();
+        final List<String> labelList = new ArrayList<>();
+        if (urlsArr != null) {
+            for (int i = 0; i < urlsArr.length(); i++) {
+                String u = urlsArr.optString(i, "").trim();
+                if (!u.isEmpty()) {
+                    urlList.add(u);
+                    String lbl = (labelsArr != null && i < labelsArr.length())
+                            ? labelsArr.optString(i, "加速线路 " + (i + 1))
+                            : "加速线路 " + (i + 1);
+                    labelList.add(lbl);
+                }
+            }
+        }
+        if (urlList.isEmpty()) {
+            call.reject("未提供有效的安装包下载地址");
+            return;
+        }
+
+        final String safeFileName = rawFileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        final String finalFileName = safeFileName.endsWith(".apk") ? safeFileName : (safeFileName + ".apk");
+
+        apkDownloadCancelled.set(false);
+
+        networkExecutor.execute(() -> {
+            Context ctx = getContext();
+            File updateDir = new File(ctx.getCacheDir(), "updates");
+            if (!updateDir.exists()) updateDir.mkdirs();
+
+            File targetApk = new File(updateDir, finalFileName);
+            File partFile = new File(updateDir, finalFileName + ".part");
+
+            // 清理其它旧版本安装包缓存，不占手机空间
+            File[] existingFiles = updateDir.listFiles();
+            if (existingFiles != null) {
+                for (File f : existingFiles) {
+                    if (!f.getName().equals(finalFileName) && !f.getName().equals(partFile.getName())) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            }
+
+            // 如果之前已完整下好且 SHA-256 100% 匹配，直接复用缓存秒装！
+            if (targetApk.exists() && targetApk.length() > 1_000_000L) {
+                try {
+                    String cachedSha = computeFileSha256(targetApk);
+                    boolean validCache = expectedSha256.isEmpty()
+                            ? (expectedSize <= 0 || targetApk.length() == expectedSize)
+                            : cachedSha.equalsIgnoreCase(expectedSha256);
+                    if (validCache) {
+                        emitApkProgress("done", 100, targetApk.length(), targetApk.length(), 0L, 0, urlList.size(), "已缓存安装包");
+                        JSObject ret = new JSObject();
+                        ret.put("downloaded", true);
+                        ret.put("filePath", targetApk.getAbsolutePath());
+                        ret.put("sha256", cachedSha);
+                        ret.put("nodeLabel", "本地缓存（秒装）");
+                        ret.put("bytes", targetApk.length());
+                        call.resolve(ret);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+                //noinspection ResultOfMethodCallIgnored
+                targetApk.delete();
+            }
+
+            String lastErr = "网络连接失败";
+            for (int i = 0; i < urlList.size(); i++) {
+                if (apkDownloadCancelled.get()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    call.reject("已取消下载");
+                    return;
+                }
+
+                String urlStr = urlList.get(i);
+                String nodeLabel = labelList.get(i);
+                emitApkProgress(i == 0 ? "connecting" : "switching", 0, 0L, expectedSize, 0L, i + 1, urlList.size(), nodeLabel);
+
+                HttpURLConnection conn = null;
+                try {
+                    conn = openConnectionFollowRedirects(urlStr, 9500, 18000);
+                    activeApkConn.set(conn);
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) {
+                        lastErr = nodeLabel + " 返回状态 " + code;
+                        continue;
+                    }
+
+                    long contentLen = conn.getContentLengthLong();
+                    long totalBytes = contentLen > 0 ? contentLen : expectedSize;
+
+                    if (partFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        partFile.delete();
+                    }
+
+                    MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                    long downloaded = 0L;
+                    long lastEmitMs = System.currentTimeMillis();
+                    long lastEmitBytes = 0L;
+                    boolean magicChecked = false;
+                    byte[] magicBuf = new byte[4];
+                    int magicFilled = 0;
+
+                    try (InputStream is = conn.getInputStream();
+                         FileOutputStream fos = new FileOutputStream(partFile)) {
+                        byte[] buf = new byte[32768];
+                        int read;
+                        while ((read = is.read(buf)) != -1) {
+                            if (apkDownloadCancelled.get()) {
+                                throw new InterruptedException("CANCELLED");
+                            }
+                            if (!magicChecked) {
+                                int copyLen = Math.min(4 - magicFilled, read);
+                                System.arraycopy(buf, 0, magicBuf, magicFilled, copyLen);
+                                magicFilled += copyLen;
+                                if (magicFilled == 4) {
+                                    // APK 本质为 ZIP 文件，首 4 字节必为 50 4B 03 04，立即拦截代理 HTML 报错页！
+                                    if (magicBuf[0] != 0x50 || magicBuf[1] != 0x4B
+                                            || magicBuf[2] != 0x03 || magicBuf[3] != 0x04) {
+                                        throw new Exception("该线路返回了非安装包内容，已自动切换下一高速通道");
+                                    }
+                                    magicChecked = true;
+                                }
+                            }
+
+                            fos.write(buf, 0, read);
+                            sha.update(buf, 0, read);
+                            downloaded += read;
+
+                            long nowMs = System.currentTimeMillis();
+                            long diffMs = nowMs - lastEmitMs;
+                            if (diffMs >= 220) {
+                                long speed = (long) (((downloaded - lastEmitBytes) * 1000.0) / Math.max(1L, diffMs));
+                                int pct = totalBytes > 0
+                                        ? (int) Math.min(99L, (downloaded * 100L) / totalBytes)
+                                        : 0;
+                                emitApkProgress("downloading", pct, downloaded, totalBytes, speed, i + 1, urlList.size(), nodeLabel);
+                                lastEmitMs = nowMs;
+                                lastEmitBytes = downloaded;
+                            }
+                        }
+                        fos.flush();
+                    }
+
+                    if (!magicChecked || downloaded < 1_000_000L) {
+                        throw new Exception("安装包下载不完整");
+                    }
+
+                    emitApkProgress("verifying", 99, downloaded, Math.max(downloaded, totalBytes), 0L, i + 1, urlList.size(), nodeLabel);
+                    String actualSha = bytesToHex(sha.digest());
+
+                    if (!expectedSha256.isEmpty() && !actualSha.equalsIgnoreCase(expectedSha256)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        partFile.delete();
+                        lastErr = "安全校验未通过（SHA-256 不匹配），已自动切换线路重试";
+                        continue;
+                    }
+
+                    if (targetApk.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        targetApk.delete();
+                    }
+                    if (!partFile.renameTo(targetApk)) {
+                        throw new Exception("写入更新包缓存失败");
+                    }
+
+                    emitApkProgress("done", 100, downloaded, downloaded, 0L, i + 1, urlList.size(), nodeLabel);
+                    JSObject ret = new JSObject();
+                    ret.put("downloaded", true);
+                    ret.put("filePath", targetApk.getAbsolutePath());
+                    ret.put("sha256", actualSha);
+                    ret.put("nodeLabel", nodeLabel);
+                    ret.put("bytes", downloaded);
+                    call.resolve(ret);
+                    return;
+                } catch (InterruptedException ie) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    call.reject("已取消下载");
+                    return;
+                } catch (Exception e) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    lastErr = nodeLabel + "：" + (e.getMessage() != null ? e.getMessage() : "连接超时");
+                } finally {
+                    activeApkConn.compareAndSet(conn, null);
+                    if (conn != null) {
+                        try {
+                            conn.disconnect();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+
+            call.reject("所有加速线路均下载失败（" + lastErr + "），请稍后重试或换用其他网络");
+        });
+    }
+
+    /**
+     * 通过 FileProvider 安全调起安卓系统原生安装确认弹窗，用户点「安装」即可无损升级！
+     */
+    @PluginMethod
+    public void installDownloadedApk(PluginCall call) {
+        String filePath = call.getString("filePath", "");
+        if (TextUtils.isEmpty(filePath)) {
+            call.reject("安装包路径不能为空");
+            return;
+        }
+        Context ctx = getContext();
+        File apkFile = new File(filePath);
+        if (!apkFile.exists() || !apkFile.isFile()) {
+            call.reject("安装包不存在或已被系统清理，请重新下载");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !ctx.getPackageManager().canRequestPackageInstalls()) {
+            JSObject ret = new JSObject();
+            ret.put("started", false);
+            ret.put("needsPermission", true);
+            call.resolve(ret);
+            return;
+        }
+
+        try {
+            Uri apkUri = FileProvider.getUriForFile(
+                    ctx,
+                    ctx.getPackageName() + ".fileprovider",
+                    apkFile
+            );
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ctx.startActivity(intent);
+
+            JSObject ret = new JSObject();
+            ret.put("started", true);
+            ret.put("needsPermission", false);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("调起系统安装界面失败：" + e.getMessage());
+        }
+    }
+
+    private void emitApkProgress(
+            String phase,
+            int percent,
+            long downloadedBytes,
+            long totalBytes,
+            long speedBytesPerSec,
+            int nodeIndex,
+            int nodeCount,
+            String nodeLabel
+    ) {
+        JSObject payload = new JSObject();
+        payload.put("phase", phase);
+        payload.put("percent", percent);
+        payload.put("downloadedBytes", downloadedBytes);
+        payload.put("totalBytes", totalBytes);
+        payload.put("speedBytesPerSec", speedBytesPerSec);
+        payload.put("nodeIndex", nodeIndex);
+        payload.put("nodeCount", nodeCount);
+        payload.put("nodeLabel", nodeLabel);
+        notifyListeners("apkDownloadProgress", payload);
+    }
+
+    private HttpURLConnection openConnectionFollowRedirects(String initialUrl, int connectMs, int readMs) throws Exception {
+        String current = initialUrl;
+        for (int hops = 0; hops < 6; hops++) {
+            URL url = new URL(current);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setRequestProperty("User-Agent", "TimeBook-Android/2.2.0");
+            conn.setRequestProperty("Accept", "*/*");
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_MOVED_PERM
+                    || code == HttpURLConnection.HTTP_MOVED_TEMP
+                    || code == HttpURLConnection.HTTP_SEE_OTHER
+                    || code == 307
+                    || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (TextUtils.isEmpty(loc)) {
+                    throw new Exception("重定向地址为空");
+                }
+                current = new URL(url, loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("重定向次数过多");
+    }
+
+    private String computeFileSha256(File file) throws Exception {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                sha.update(buf, 0, n);
+            }
+        }
+        return bytesToHex(sha.digest());
+    }
+
+    private String bytesToHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format(Locale.US, "%02x", b));
+        }
+        return sb.toString();
     }
 
     /**

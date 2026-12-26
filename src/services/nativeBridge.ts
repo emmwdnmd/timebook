@@ -50,6 +50,26 @@ interface AutoLedgerPluginInterface {
     timeoutMs?: number;
   }): Promise<{ status: number; body: string }>;
   openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
+  canInstallPackages(): Promise<{ granted: boolean }>;
+  openInstallPermissionSettings(): Promise<{ opened: boolean }>;
+  downloadApkUpdate(options: {
+    urls: string[];
+    labels?: string[];
+    fileName: string;
+    expectedSha256?: string;
+    expectedSize?: number;
+  }): Promise<{
+    downloaded: boolean;
+    filePath: string;
+    sha256: string;
+    nodeLabel: string;
+    bytes: number;
+  }>;
+  cancelApkDownload(): Promise<void>;
+  installDownloadedApk(options: { filePath: string }): Promise<{
+    started: boolean;
+    needsPermission: boolean;
+  }>;
   saveImageToGallery(options: {
     base64Data: string;
     fileName: string;
@@ -88,6 +108,10 @@ interface AutoLedgerPluginInterface {
     eventName: 'nativeEventEnqueued',
     listenerFunc: (data: { timestamp: number }) => void
   ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'apkDownloadProgress',
+    listenerFunc: (data: ApkDownloadProgressEvent) => void
+  ): Promise<{ remove: () => Promise<void> }>;
   requestPostNotificationPermission(): Promise<{ granted: boolean }>;
   scheduleReminder(options: {
     id: string;
@@ -113,6 +137,17 @@ interface AutoLedgerPluginInterface {
 }
 
 const AutoLedger = registerPlugin<AutoLedgerPluginInterface>('AutoLedger');
+
+export interface ApkDownloadProgressEvent {
+  phase: 'connecting' | 'switching' | 'downloading' | 'verifying' | 'done';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  nodeIndex: number;
+  nodeCount: number;
+  nodeLabel: string;
+}
 
 export interface ShortcutTransactionPayload {
   amount: number;
@@ -478,6 +513,82 @@ export async function openExternalUrlNative(url: string): Promise<boolean> {
     return true;
   }
   return false;
+}
+
+export async function canInstallPackagesNative(): Promise<boolean> {
+  if (!isAndroidNative()) return false;
+  try {
+    const res = await AutoLedger.canInstallPackages();
+    return Boolean(res?.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function openInstallPermissionSettingsNative(): Promise<void> {
+  if (!isAndroidNative()) return;
+  await AutoLedger.openInstallPermissionSettings();
+}
+
+export function bindApkDownloadProgressListener(
+  onProgress: (ev: ApkDownloadProgressEvent) => void
+): () => void {
+  if (!isAndroidNative()) return () => {};
+  let removed = false;
+  let handle: { remove: () => Promise<void> } | null = null;
+  AutoLedger.addListener('apkDownloadProgress', (ev) => {
+    if (!removed) onProgress(ev);
+  })
+    .then((h) => {
+      if (removed) {
+        h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+  return () => {
+    removed = true;
+    handle?.remove();
+  };
+}
+
+export async function downloadApkUpdateNative(options: {
+  urls: string[];
+  labels?: string[];
+  fileName: string;
+  expectedSha256?: string;
+  expectedSize?: number;
+}): Promise<{
+  downloaded: boolean;
+  filePath: string;
+  sha256: string;
+  nodeLabel: string;
+  bytes: number;
+}> {
+  if (!isAndroidNative()) {
+    throw new Error('仅安卓手机端支持应用内自动下载安装，当前环境请直接点击外部下载');
+  }
+  return AutoLedger.downloadApkUpdate(options);
+}
+
+export async function cancelApkDownloadNative(): Promise<void> {
+  if (!isAndroidNative()) return;
+  try {
+    await AutoLedger.cancelApkDownload();
+  } catch {
+    // ignore
+  }
+}
+
+export async function installDownloadedApkNative(filePath: string): Promise<{
+  started: boolean;
+  needsPermission: boolean;
+}> {
+  if (!isAndroidNative()) {
+    return { started: false, needsPermission: false };
+  }
+  return AutoLedger.installDownloadedApk({ filePath });
 }
 
 export async function nativeHttpGetText(

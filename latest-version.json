@@ -1,0 +1,36 @@
+{
+  "version": "2.2.0",
+  "versionCode": 58,
+  "title": "时光记本 v2.2.0（国内极速应用内下载与一键安装）",
+  "releaseDate": "2026-12-27",
+  "apkFileName": "TimeBook-v2.2.0-android.apk",
+  "apkSize": 37903834,
+  "sha256": "e1c6bd0343a18a3c740f8092063579160a9cc26651f84b73c06dc32ee8f0c63a",
+  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.2.0/TimeBook-v2.2.0-android.apk",
+  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.2.0",
+  "directUrls": [],
+  "mirrorPrefixes": [
+    {
+      "label": "国内高速节点 1",
+      "prefix": "https://gh-proxy.com/"
+    },
+    {
+      "label": "国内高速节点 2",
+      "prefix": "https://ghproxy.net/"
+    },
+    {
+      "label": "国内高速节点 3",
+      "prefix": "https://cdn.gh-proxy.com/"
+    },
+    {
+      "label": "香港高速节点",
+      "prefix": "https://hk.gh-proxy.com/"
+    }
+  ],
+  "highlights": [
+    "中国大陆免梯子多源 CDN 秒查新版，彻底告别 GitHub 打不开或限流",
+    "软件内多线路自动加速直下（带实时进度条与网速），自动拦截异常报错页秒切节点",
+    "内置 SHA-256 防篡改校验，下载校验通过后自动弹安卓系统安装界面一键无损升级",
+    "内置 v2.1.0 全部升级：流水批量删账、今日定时账单卡片、主题货币弹窗实时汇率、主题多选删除与深度性能优化"
+  ]
+}

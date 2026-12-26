@@ -15,7 +15,6 @@ import {
   Cpu,
   Download,
   Edit3,
-  ExternalLink,
   Eye,
   EyeOff,
   FileUp,
@@ -74,6 +73,12 @@ import {
 } from '../services/aiService';
 import { SafeDeleteModal } from './SafeDeleteModal';
 import { CurrencyPickerModal, FxLiveStatus } from './CurrencyPickerModal';
+import { AppUpdateModal } from './AppUpdateModal';
+import {
+  checkLatestUpdate,
+  CURRENT_APP_VERSION,
+  UpdateCheckResult,
+} from '../services/updateService';
 import {
   CustomThemeEditorModal,
   CustomThemeLibraryModal,
@@ -84,9 +89,7 @@ import {
   CaptureDiagnosticsInfo,
   checkBiometricSupport,
   getCaptureDiagnosticsNative,
-  nativeHttpGetText,
   openAppDetailsSettings,
-  openExternalUrlNative,
   openNotificationSettings,
   openOverlaySettings,
   requestIgnoreBatteryOptimizations,
@@ -140,21 +143,8 @@ function escapeRegexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = CURRENT_APP_VERSION;
 const AUTHOR_FEEDBACK_EMAIL = '2019657820@qq.com';
-// 仅用于后台检测是否有新版本，界面绝不展示仓库地址
-const UPDATE_CHECK_ENDPOINT = 'https://api.github.com/repos/emmwdnmd/timebook/releases/latest';
-
-function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, '').split('.').map((n) => Number.parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const da = pa[i] || 0;
-    const db = pb[i] || 0;
-    if (da !== db) return da > db ? 1 : -1;
-  }
-  return 0;
-}
 
 function getBrandKeepAliveTip(manufacturer?: string, brand?: string): {
   brandLabel: string;
@@ -275,11 +265,11 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
   const [selectedThemeIds, setSelectedThemeIds] = useState<string[]>([]);
   const [confirmBatchDeleteThemes, setConfirmBatchDeleteThemes] = useState(false);
   const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [latestUpdateInfo, setLatestUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateCheckResult, setUpdateCheckResult] = useState<{
     status: 'idle' | 'latest' | 'available' | 'offline';
     latestTag?: string;
-    releaseUrl?: string;
-    apkDownloadUrl?: string;
     summary?: string;
   }>({ status: 'idle' });
 
@@ -507,53 +497,42 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // === 版本检查与邮箱复制（直连 Release 解析新版标签与 APK 直链） ===
+  // === 中国大陆多源高速检查更新 + 应用内直下并安装 ===
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
-      const res = await nativeHttpGetText(UPDATE_CHECK_ENDPOINT, 12000);
-      if (res.status === 200 && res.body) {
-        const data = JSON.parse(res.body) as {
-          tag_name?: string;
-          html_url?: string;
-          name?: string;
-          assets?: Array<{ name?: string; browser_download_url?: string }>;
-        };
-        const tag = (data.tag_name || '').trim();
-        const apkAsset = (data.assets || []).find(
-          (a) => a.name?.toLowerCase().endsWith('.apk') && a.browser_download_url
-        );
-        if (tag && compareSemver(tag, APP_VERSION) > 0) {
-          setUpdateCheckResult({
-            status: 'available',
-            latestTag: tag,
-            releaseUrl: data.html_url || '',
-            apkDownloadUrl: apkAsset?.browser_download_url || '',
-            summary: data.name || `发现新版本 ${tag}`,
-          });
-          onNotify(`发现新版本 ${tag}`);
-        } else {
-          setUpdateCheckResult({
-            status: 'latest',
-            latestTag: tag || `v${APP_VERSION}`,
-            summary: `当前 v${APP_VERSION} 已经是最新版啦`,
-          });
-          onNotify(`当前 v${APP_VERSION} 已是最新版本`);
-        }
+      const res = await checkLatestUpdate(APP_VERSION);
+      if (res.status === 'available') {
+        setLatestUpdateInfo(res);
+        setUpdateCheckResult({
+          status: 'available',
+          latestTag: `v${res.latestVersion}`,
+          summary: `发现新版 v${res.latestVersion}（支持软件内高速下载并安装）`,
+        });
+        setUpdateModalOpen(true);
+        onNotify(`发现新版本 v${res.latestVersion}`);
+      } else if (res.status === 'latest') {
+        setLatestUpdateInfo(res);
+        setUpdateCheckResult({
+          status: 'latest',
+          latestTag: `v${res.latestVersion}`,
+          summary: `当前 v${APP_VERSION} 已经是最新版啦${res.checkedVia ? ` · ${res.checkedVia}` : ''}`,
+        });
+        onNotify(`当前 v${APP_VERSION} 已是最新版本`);
       } else {
         setUpdateCheckResult({
           status: 'offline',
-          summary: `暂时连不上更新服务器（状态 ${res.status}），稍后再试`,
+          summary: res.errorMessage || '当前网络无法连接更新节点，请稍后再试',
         });
-        onNotify('暂时连不上更新服务器，请稍后再试');
+        onNotify(res.errorMessage || '当前无法连接更新节点，请稍后再试');
       }
     } catch {
       setUpdateCheckResult({
         status: 'offline',
-        summary: '当前网络无法连接更新服务器，联网或换网络后再试',
+        summary: '当前网络无法连接更新节点，请稍后再试',
       });
-      onNotify('当前无法连接更新服务器，稍后再试');
+      onNotify('当前无法连接更新节点，请稍后再试');
     } finally {
       setCheckingUpdate(false);
     }
@@ -2685,40 +2664,20 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
                 >
                   {updateCheckResult.summary}
                 </span>
-                {updateCheckResult.status === 'available' &&
-                  (updateCheckResult.apkDownloadUrl || updateCheckResult.releaseUrl) && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {updateCheckResult.apkDownloadUrl && (
-                        <button
-                          type="button"
-                          onClick={() => void openExternalUrlNative(updateCheckResult.apkDownloadUrl!)}
-                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
-                          style={{
-                            background: 'var(--neon-income)',
-                            color: '#FFFFFF',
-                          }}
-                        >
-                          <Download size={10} />
-                          <span>下载新版</span>
-                        </button>
-                      )}
-                      {updateCheckResult.releaseUrl && (
-                        <button
-                          type="button"
-                          onClick={() => void openExternalUrlNative(updateCheckResult.releaseUrl!)}
-                          className="px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
-                          style={{
-                            background: 'var(--bg-card-solid)',
-                            color: 'var(--neon-primary)',
-                            border: '1px solid var(--border-subtle)',
-                          }}
-                        >
-                          <span>详情</span>
-                          <ExternalLink size={10} />
-                        </button>
-                      )}
-                    </div>
-                  )}
+                {updateCheckResult.status === 'available' && latestUpdateInfo && (
+                  <button
+                    type="button"
+                    onClick={() => setUpdateModalOpen(true)}
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-0.5 shrink-0 whitespace-nowrap cursor-pointer"
+                    style={{
+                      background: 'var(--neon-income)',
+                      color: '#FFFFFF',
+                    }}
+                  >
+                    <Download size={10} />
+                    <span>软件内更新</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -2865,6 +2824,14 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
           }
           setPendingDeleteCustomTheme(null);
         }}
+      />
+
+      {/* 应用内高速下载 + SHA-256 校验 + 一键系统安装弹窗 */}
+      <AppUpdateModal
+        open={updateModalOpen}
+        updateInfo={latestUpdateInfo}
+        onClose={() => setUpdateModalOpen(false)}
+        onNotify={onNotify}
       />
 
       {/* 3 秒冷静期防呆弹窗：删除自定义识别规则 */}
