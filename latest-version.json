@@ -1,13 +1,13 @@
 {
-  "version": "2.2.1",
-  "versionCode": 59,
-  "title": "时光记本 v2.2.1（按日期精准同步短信 & 总剩余构成明细）",
+  "version": "2.2.2",
+  "versionCode": 60,
+  "title": "时光记本 v2.2.2（流水年月快跳弹窗 & 一键回到当日）",
   "releaseDate": "2026-12-27",
-  "apkFileName": "TimeBook-v2.2.1-android.apk",
-  "apkSize": 37906826,
-  "sha256": "0984403c5b6180b6c8c8f52a1e786076a2de03107cf13a999e93053d7a9026bc",
-  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.2.1/TimeBook-v2.2.1-android.apk",
-  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.2.1",
+  "apkFileName": "TimeBook-v2.2.2-android.apk",
+  "apkSize": 37908002,
+  "sha256": "66a23b56b4464231eaa1d0b27ee3d6e25997d176799d45391d64eb120663405a",
+  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.2.2/TimeBook-v2.2.2-android.apk",
+  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.2.2",
   "directUrls": [],
   "mirrorPrefixes": [
     {
@@ -28,8 +28,8 @@
     }
   ],
   "highlights": [
-    "流水页刷新按钮新增日期区间选择弹窗（默认仅今天，支持近3/7/30天或自选从哪天到哪天），告别古早旧短信混入",
-    "点击资产主卡「总剩余」可展开全历史构成明细（按月份统计收支与笔数），点任意历史月份一键跳去查看或批量清理旧账单",
-    "内置中国大陆多线路高速下载 + SHA-256 防篡改安全校验 + 软件内一键拉起系统安装"
+    "流水整月模式支持点击年月（如 2026年12月 ▾）弹出 12 个月快跳网格弹窗，直接跨年跨月跳转并标出有账单月份笔数",
+    "翻到任意历史月份或指定日期时，微条右侧与年月弹窗底栏均配备一键「回到当日」按钮，秒回今日流水并复位月份",
+    "完整包含 v2.2.1 按日期精准同步短信、总剩余全历史明细及免梯子高速应用内更新安装"
   ]
 }
