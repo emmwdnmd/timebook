@@ -209,6 +209,30 @@ button:not(:disabled):active {
   display: none;
 }
 
+/* 分类占比圆盘「砰！」弹性打开动画 */
+.motion-donut-pop {
+  animation: donutPopOpen 0.56s cubic-bezier(0.22, 1.35, 0.36, 1) both;
+  transform-origin: center center;
+}
+
+@keyframes donutPopOpen {
+  0% {
+    opacity: 0;
+    transform: scale(0.42);
+  }
+  48% {
+    opacity: 1;
+    transform: scale(1.07);
+  }
+  74% {
+    transform: scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 @keyframes tabFadeLift {
   from {
     opacity: 0.55;
@@ -412,7 +436,7 @@ button:not(:disabled):active {
 
 .sheet-panel {
   width: 100%;
-  max-width: 520px;
+  max-width: min(520px, 100vw);
   max-height: 92vh;
   background: var(--bg-elevated);
   border-top: 1px solid var(--border-strong);
@@ -428,8 +452,8 @@ button:not(:disabled):active {
 
 @keyframes sheetSlideUp {
   from {
-    transform: translateY(42px) scale(0.985);
-    opacity: 0.2;
+    transform: translateY(36px) scale(0.99);
+    opacity: 0.88;
   }
   to {
     transform: translateY(0) scale(1);
@@ -718,49 +742,114 @@ button:not(:disabled):active {
   animation: sparkleBurst 0.9s ease-out both;
 }
 
-/* 精装绘本 3D 翻页特效（340ms 疾速利落，绝不拖慢操作） */
+/* 精装绘本真实物理方向翻页特效（左书脊装订：往后翻=右页掀开向左露出新页；往前翻=左页向右优雅摊平） */
 .book-stage-3d {
-  perspective: 1400px;
+  perspective: 1800px;
+  position: relative;
 }
 
 @keyframes bookTurnNext {
   0% {
-    opacity: 0.35;
-    transform: rotateY(-58deg) translateX(22px) scale(0.97);
-    transform-origin: left center;
-    filter: brightness(0.95);
+    opacity: 0.72;
+    transform: translate3d(34px, 0, -18px) rotateY(14deg) scale(0.985);
+    transform-origin: right center;
+    box-shadow: -16px 0 32px rgba(72, 48, 24, 0.18);
+  }
+  55% {
+    opacity: 0.96;
+    transform: translate3d(6px, 0, -4px) rotateY(3deg) scale(0.996);
+    transform-origin: right center;
+    box-shadow: -6px 0 14px rgba(72, 48, 24, 0.08);
   }
   100% {
     opacity: 1;
-    transform: rotateY(0deg) translateX(0) scale(1);
-    transform-origin: left center;
-    filter: brightness(1);
+    transform: translate3d(0, 0, 0) rotateY(0deg) scale(1);
+    transform-origin: right center;
+    box-shadow: none;
   }
 }
 
 @keyframes bookTurnPrev {
   0% {
-    opacity: 0.35;
-    transform: rotateY(58deg) translateX(-22px) scale(0.97);
-    transform-origin: right center;
-    filter: brightness(0.95);
+    opacity: 0.72;
+    transform: translate3d(-32px, 0, -16px) rotateY(-18deg) scale(0.985);
+    transform-origin: left center;
+    box-shadow: 18px 0 34px rgba(72, 48, 24, 0.2);
+  }
+  55% {
+    opacity: 0.96;
+    transform: translate3d(-5px, 0, -3px) rotateY(-3deg) scale(0.996);
+    transform-origin: left center;
+    box-shadow: 6px 0 14px rgba(72, 48, 24, 0.08);
   }
   100% {
     opacity: 1;
-    transform: rotateY(0deg) translateX(0) scale(1);
-    transform-origin: right center;
-    filter: brightness(1);
+    transform: translate3d(0, 0, 0) rotateY(0deg) scale(1);
+    transform-origin: left center;
+    box-shadow: none;
+  }
+}
+
+@keyframes bookFoldSweepNext {
+  0% {
+    opacity: 0.55;
+    transform: translateX(100%);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-110%);
+  }
+}
+
+@keyframes bookFoldSweepPrev {
+  0% {
+    opacity: 0.55;
+    transform: translateX(-110%);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(100%);
   }
 }
 
 .book-page-turn-next {
-  animation: bookTurnNext 0.34s cubic-bezier(0.22, 0.88, 0.32, 1) both;
+  animation: bookTurnNext 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 
 .book-page-turn-prev {
-  animation: bookTurnPrev 0.34s cubic-bezier(0.22, 0.88, 0.32, 1) both;
+  animation: bookTurnPrev 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
+}
+
+.book-fold-sweep-next {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(96, 68, 38, 0.16) 44%,
+    rgba(255, 250, 240, 0.42) 54%,
+    transparent 100%
+  );
+  animation: bookFoldSweepNext 0.34s cubic-bezier(0.25, 0.9, 0.35, 1) forwards;
+}
+
+.book-fold-sweep-prev {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 250, 240, 0.42) 46%,
+    rgba(96, 68, 38, 0.16) 56%,
+    transparent 100%
+  );
+  animation: bookFoldSweepPrev 0.34s cubic-bezier(0.25, 0.9, 0.35, 1) forwards;
 }
 
 .no-scrollbar::-webkit-scrollbar {

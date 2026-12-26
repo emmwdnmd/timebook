@@ -597,7 +597,8 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
 
     const width = Math.max(240, container.clientWidth);
     const height = stageHeight;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // 兼顾高分屏锐度与安卓 WebView GPU 流畅度，封顶 1.75x 降低 ~30% 像素填充压力
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1234,18 +1235,32 @@ export const Pet3DCanvas: React.FC<Pet3DCanvasProps> = ({
 
     resumeLoopRef.current = () => {
       onResize();
-      if (isActiveRef.current && rafId === 0) {
+      if (isActiveRef.current && document.visibilityState !== 'hidden' && rafId === 0) {
         lastTime = performance.now();
         rafId = window.requestAnimationFrame(animate);
       }
     };
 
-    if (isActiveRef.current) {
+    const onDocVis = () => {
+      if (document.visibilityState === 'hidden') {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (isActiveRef.current && rafId === 0) {
+        lastTime = performance.now();
+        rafId = window.requestAnimationFrame(animate);
+      }
+    };
+    document.addEventListener('visibilitychange', onDocVis);
+
+    if (isActiveRef.current && document.visibilityState !== 'hidden') {
       rafId = window.requestAnimationFrame(animate);
     }
 
     return () => {
       resumeLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onDocVis);
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
       if (orbitRef.current.longPressTimer) window.clearTimeout(orbitRef.current.longPressTimer);

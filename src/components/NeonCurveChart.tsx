@@ -621,7 +621,7 @@ export const NeonCurveChart: React.FC<NeonCurveChartProps> = ({
               >
                 累计结余 {activePoint.cumulativeNet >= 0 ? '+' : ''}
                 {currencySymbol}
-                {activePoint.cumulativeNet.toFixed(1)}
+                {activePoint.cumulativeNet.toFixed(2)}
               </span>
             ) : (
               showNet && (
@@ -633,7 +633,7 @@ export const NeonCurveChart: React.FC<NeonCurveChartProps> = ({
                 >
                   净 {activePoint.net >= 0 ? '+' : ''}
                   {currencySymbol}
-                  {activePoint.net.toFixed(1)}
+                  {activePoint.net.toFixed(2)}
                 </span>
               )
             )}
@@ -653,8 +653,8 @@ export const NeonCurveChart: React.FC<NeonCurveChartProps> = ({
               {activePoint.expense > 0 && (
                 <span style={{ color: 'var(--text-muted)' }}>
                   (支 {currencySymbol}
-                  {activePoint.expense.toFixed(1)} / 收 {currencySymbol}
-                  {activePoint.income.toFixed(1)})
+                  {activePoint.expense.toFixed(2)} / 收 {currencySymbol}
+                  {activePoint.income.toFixed(2)})
                 </span>
               )}
             </div>

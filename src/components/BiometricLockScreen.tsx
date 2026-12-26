@@ -1,49 +1,226 @@
-import React from 'react';
-import { Fingerprint, Lock, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Eye,
+  EyeOff,
+  Fingerprint,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  User,
+  Users,
+} from 'lucide-react';
+import {
+  getLockoutRemainingSeconds,
+  PrivacyVaultConfig,
+} from '../services/privacyVault';
+import { hapticLight } from '../services/haptics';
 
 interface BiometricLockScreenProps {
+  vault: PrivacyVaultConfig;
+  biometricEnabled: boolean;
   verifying: boolean;
   errorMsg: string | null;
-  onUnlockClick: () => void;
+  onUnlockBiometric: () => void;
+  onUnlockSinglePassword: (password: string) => Promise<void>;
+  onUnlockMultiUser: (username: string, password: string) => Promise<void>;
 }
 
 export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
+  vault,
+  biometricEnabled,
   verifying,
   errorMsg,
-  onUnlockClick,
+  onUnlockBiometric,
+  onUnlockSinglePassword,
+  onUnlockMultiUser,
 }) => {
+  const isMultiUser = vault.mode === 'multi_user' && vault.profiles.length > 0;
+  const isPasscode = vault.mode === 'passcode' && Boolean(vault.singlePasswordHash);
+
+  const [username, setUsername] = useState(
+    isMultiUser && vault.rememberLastUsername && vault.lastUsername ? vault.lastUsername : ''
+  );
+  const [password, setPassword] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [lockoutSec, setLockoutSec] = useState(() => getLockoutRemainingSeconds(vault));
+
+  useEffect(() => {
+    const rem = getLockoutRemainingSeconds(vault);
+    setLockoutSec(rem);
+    if (rem <= 0) return;
+    const timer = window.setInterval(() => {
+      const next = getLockoutRemainingSeconds(vault);
+      setLockoutSec(next);
+      if (next <= 0) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [vault]);
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (submitting || lockoutSec > 0) return;
+    if (isMultiUser) {
+      if (!username.trim() || !password.trim()) return;
+      hapticLight();
+      setSubmitting(true);
+      try {
+        await onUnlockMultiUser(username, password);
+        setPassword('');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+    if (isPasscode) {
+      if (!password.trim()) return;
+      hapticLight();
+      setSubmitting(true);
+      try {
+        await onUnlockSinglePassword(password);
+        setPassword('');
+      } finally {
+        setSubmitting(false);
+      }
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center px-6 text-center"
+      className="fixed inset-0 z-[100] flex flex-col items-center justify-center px-5 text-center"
       style={{
         backgroundColor: 'var(--bg-base)',
         backgroundImage:
           'radial-gradient(circle at 20% 20%, var(--bg-radial-1), transparent 50%), radial-gradient(circle at 80% 75%, var(--bg-radial-2), transparent 50%)',
       }}
     >
-      <div className="neon-card-accent p-7 w-full max-w-xs space-y-5">
-        <div className="flex flex-col items-center gap-3">
+      <div className="neon-card-accent p-6 w-full max-w-[340px] space-y-4">
+        <div className="flex flex-col items-center gap-2.5">
           <div
-            className="w-16 h-16 rounded-3xl flex items-center justify-center"
+            className="w-15 h-15 rounded-3xl flex items-center justify-center"
             style={{
               background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
               border: '1.5px solid var(--neon-primary)',
               color: 'var(--neon-primary)',
             }}
           >
-            <Fingerprint size={34} strokeWidth={1.9} />
+            {isMultiUser ? (
+              <Users size={30} strokeWidth={1.9} />
+            ) : isPasscode ? (
+              <KeyRound size={30} strokeWidth={1.9} />
+            ) : (
+              <Fingerprint size={32} strokeWidth={1.9} />
+            )}
           </div>
           <div>
             <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              时光记本已锁定
+              {isMultiUser ? '时光记本 · 隐私空间登录' : '时光记本已锁定'}
             </h2>
-            <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-              请验证本人指纹以访问您的财务数据
+            <p className="text-[11.5px] mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              {isMultiUser
+                ? '输入你的账号名和密码进入专属独立空间（账单与日记与其他人完全隔离）'
+                : isPasscode
+                ? '请输入自定义密码或使用指纹验证进入'
+                : '请验证本人指纹以访问您的财务数据'}
             </p>
           </div>
         </div>
 
-        {errorMsg && (
+        {(isMultiUser || isPasscode) && (
+          <form onSubmit={handleSubmit} className="space-y-2.5 text-left">
+            {isMultiUser && (
+              <div
+                className="flex items-center gap-2 px-3 py-2.5 rounded-2xl"
+                style={{
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                <User size={15} style={{ color: 'var(--text-muted)' }} />
+                <input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="请输入你的账号名"
+                  autoComplete="username"
+                  className="flex-1 bg-transparent text-xs font-semibold outline-none"
+                  style={{ color: 'var(--text-primary)' }}
+                />
+              </div>
+            )}
+
+            <div
+              className="flex items-center gap-2 px-3 py-2.5 rounded-2xl"
+              style={{
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <Lock size={15} style={{ color: 'var(--text-muted)' }} />
+              <input
+                type={showPwd ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={isMultiUser ? '请输入该账号的密码' : '请输入解锁密码'}
+                autoComplete="current-password"
+                className="flex-1 bg-transparent text-xs font-semibold outline-none"
+                style={{ color: 'var(--text-primary)' }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((v) => !v)}
+                className="p-0.5 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {showPwd ? <EyeOff size={14} /> : <Eye size={14} />}
+              </button>
+            </div>
+
+            {errorMsg && (
+              <div
+                className="text-[11px] px-3 py-2 rounded-xl text-center"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-expense) 12%, transparent)',
+                  color: 'var(--neon-expense)',
+                }}
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            {lockoutSec > 0 && (
+              <div
+                className="text-[11px] px-3 py-2 rounded-xl text-center font-semibold tabular-nums"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-warn) 14%, transparent)',
+                  color: 'var(--neon-warn)',
+                }}
+              >
+                防暴力试探保护中：请等待 {lockoutSec} 秒后再输入
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={
+                submitting ||
+                lockoutSec > 0 ||
+                !password.trim() ||
+                (isMultiUser && !username.trim())
+              }
+              className="w-full py-2.5 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 active:scale-95 transition-transform"
+              style={{
+                background: 'var(--neon-primary)',
+                color: 'var(--on-neon-primary)',
+              }}
+            >
+              <ShieldCheck size={15} />
+              <span>{submitting ? '正在校验...' : isMultiUser ? '进入我的专属空间' : '验证密码解锁'}</span>
+            </button>
+          </form>
+        )}
+
+        {/* 单纯指纹错误提示 */}
+        {!isMultiUser && !isPasscode && errorMsg && (
           <div
             className="text-xs px-3 py-2 rounded-xl"
             style={{
@@ -55,28 +232,30 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={verifying}
-          onClick={onUnlockClick}
-          className="w-full py-3 rounded-2xl text-sm font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 active:scale-95 transition-transform"
-          style={{
-            background: 'linear-gradient(135deg, var(--neon-primary), var(--neon-secondary))',
-            color: '#FFFFFF',
-          }}
-        >
-          {verifying ? (
-            <>
-              <ShieldCheck size={17} />
-              正在验证指纹...
-            </>
-          ) : (
-            <>
-              <Lock size={16} />
-              点击验证指纹解锁
-            </>
-          )}
-        </button>
+        {/* 指纹快捷验证（在纯指纹模式、单人密码+指纹双锁，或家庭账号开启指纹时可用） */}
+        {biometricEnabled && !isMultiUser && (
+          <button
+            type="button"
+            disabled={verifying}
+            onClick={onUnlockBiometric}
+            className="w-full py-2.5 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 active:scale-95 transition-transform"
+            style={{
+              background: isPasscode
+                ? 'var(--bg-input)'
+                : 'linear-gradient(135deg, var(--neon-primary), var(--neon-secondary))',
+              color: isPasscode ? 'var(--neon-primary)' : '#FFFFFF',
+              border: isPasscode ? '1px solid var(--border-strong)' : 'none',
+            }}
+          >
+            <Fingerprint size={16} />
+            <span>{verifying ? '正在验证指纹...' : '使用指纹快速解锁'}</span>
+          </button>
+        )}
+
+        <div className="text-[10px] flex items-center justify-center gap-1 pt-1" style={{ color: 'var(--text-muted)' }}>
+          <ShieldCheck size={11} />
+          <span>本地加密盐值校验 · 密码绝不明文保存 · 隐藏他人账号</span>
+        </div>
       </div>
     </div>
   );

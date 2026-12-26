@@ -569,11 +569,11 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
                       <div className="flex items-center gap-3 tabular-nums font-semibold">
                         <span style={{ color: 'var(--neon-expense)' }}>
                           支 {settings.currencySymbol}
-                          {m.expense.toFixed(1)}
+                          {m.expense.toFixed(2)}
                         </span>
                         <span style={{ color: 'var(--neon-income)' }}>
                           收 {settings.currencySymbol}
-                          {m.income.toFixed(1)}
+                          {m.income.toFixed(2)}
                         </span>
                       </div>
                     </div>

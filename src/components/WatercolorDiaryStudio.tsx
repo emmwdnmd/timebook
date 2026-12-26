@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   DailyReviewNote,
+  DiaryChapter,
   DiaryEntry,
   DiaryFontId,
   DiaryMood,
@@ -56,6 +57,7 @@ import {
   MoodWashiTape,
 } from './DiaryHandDrawnIcons';
 import { DiaryBookModal, DiaryPhotoCollage } from './DiaryBookModal';
+import { DiaryPrintOptionsModal, DiaryPrintSelection } from './DiaryPrintOptionsModal';
 import { DatePickerModal } from './DatePickerModal';
 import { hapticLight, hapticSuccess } from '../services/haptics';
 
@@ -70,6 +72,7 @@ interface WatercolorDiaryStudioProps {
   dailyBudget: number;
   defaultFontStyle?: DiaryFontId;
   customDiaryTags?: string[];
+  diaryChapters?: DiaryChapter[];
   resetSignal?: number;
   onSelectDate: (dateKey: string) => void;
   onSaveDiaryEntry: (entry: DiaryEntry) => void;
@@ -77,6 +80,7 @@ interface WatercolorDiaryStudioProps {
   onChangeDefaultFont?: (fontId: DiaryFontId) => void;
   onAddCustomTag?: (tag: string) => void;
   onRemoveCustomTag?: (tag: string) => void;
+  onUpdateChapters?: (chapters: DiaryChapter[]) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -99,6 +103,7 @@ export const WatercolorDiaryStudio: React.FC<WatercolorDiaryStudioProps> = ({
   dailyBudget,
   defaultFontStyle = 'pencil',
   customDiaryTags = [],
+  diaryChapters = [],
   resetSignal = 0,
   onSelectDate,
   onSaveDiaryEntry,
@@ -106,6 +111,7 @@ export const WatercolorDiaryStudio: React.FC<WatercolorDiaryStudioProps> = ({
   onChangeDefaultFont,
   onAddCustomTag,
   onRemoveCustomTag,
+  onUpdateChapters,
   onNotify,
 }) => {
   const existing = diaryEntries[selectedDate];
@@ -136,6 +142,7 @@ export const WatercolorDiaryStudio: React.FC<WatercolorDiaryStudioProps> = ({
   const [customTagInput, setCustomTagInput] = useState('');
   const [uploadingImg, setUploadingImg] = useState(false);
   const [printingNow, setPrintingNow] = useState(false);
+  const [printOptionsOpen, setPrintOptionsOpen] = useState(false);
   const [storingAnim, setStoringAnim] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -299,11 +306,11 @@ export const WatercolorDiaryStudio: React.FC<WatercolorDiaryStudioProps> = ({
       const segs: string[] = [];
       if (expSum > 0) {
         segs.push(
-          `花掉 ${currencySymbol}${expSum.toFixed(1)}${topExp?.merchant ? `（最大一笔在${topExp.merchant}）` : ''}`
+          `花掉 ${currencySymbol}${expSum.toFixed(2)}${topExp?.merchant ? `（最大一笔在${topExp.merchant}）` : ''}`
         );
       }
       if (incSum > 0) {
-        segs.push(`入账 ${currencySymbol}${incSum.toFixed(1)}`);
+        segs.push(`入账 ${currencySymbol}${incSum.toFixed(2)}`);
       }
       lines.push(`账本里记了 ${dayTxs.length} 笔生活足迹：${segs.join('，')}。`);
     }
@@ -391,18 +398,43 @@ export const WatercolorDiaryStudio: React.FC<WatercolorDiaryStudioProps> = ({
     }, 980);
   };
 
-  const handleQuickPrintDraft = async () => {
+  const handleQuickPrintDraft = () => {
     if (!content.trim() && !title.trim() && images.length === 0) {
       onNotify('先写点内容再彩印吧');
       return;
     }
     if (printingNow) return;
+    hapticLight();
+    const entry = buildCurrentEntry();
+    onSaveDiaryEntry(entry);
+    setPrintOptionsOpen(true);
+  };
+
+  const handleConfirmDraftPrint = async (selection: DiaryPrintSelection) => {
+    if (printingNow) return;
     setPrintingNow(true);
     try {
-      const entry = buildCurrentEntry();
-      onSaveDiaryEntry(entry);
-      await printDiaryPagesColor([entry], `时光记本_${selectedDate}`);
-      onNotify('已唤起高清手绘彩印 ✨');
+      const currentEntry = buildCurrentEntry();
+      onSaveDiaryEntry(currentEntry);
+      const allSorted = [
+        currentEntry,
+        ...allEntries.filter((e) => e.dateKey !== currentEntry.dateKey),
+      ].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      const targets = selection.scope === 'all' ? allSorted.slice(0, 20) : [currentEntry];
+      const jobName =
+        selection.scope === 'all'
+          ? `时光记本_手绘日记册_${selection.paperSize}`
+          : `时光记本_${selectedDate}_${selection.paperSize}`;
+      const res = await printDiaryPagesColor(targets, jobName, {
+        paperSize: selection.paperSize,
+        includeCover: selection.includeCover,
+        includeToc: selection.includeToc,
+        bookTitle: '时光日记册',
+      });
+      setPrintOptionsOpen(false);
+      onNotify(
+        `已生成 ${res.totalPages} 页 ${selection.paperSize} 手绘彩印${selection.includeCover ? '（含封面）' : ''}${selection.includeToc ? '（含目录）' : ''} ✨`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '彩印失败');
     } finally {
@@ -1205,15 +1237,28 @@ export const WatercolorDiaryStudio: React.FC<WatercolorDiaryStudioProps> = ({
           document.body
         )}
 
-      {/* 精装 3D 翻页书册弹窗（封面 → 目录搜索 → 图文正文） */}
+      {/* 精装 3D 翻页书册弹窗（封面 → 章节目录搜索 → 图文正文） */}
       <DiaryBookModal
         open={bookOpen}
         entries={allEntries}
+        chapters={diaryChapters}
         initialDateKey={selectedDate}
         onClose={() => setBookOpen(false)}
         onEditEntry={(dk) => onSelectDate(dk)}
         onDeleteEntry={onDeleteDiaryEntry}
+        onUpdateChapters={onUpdateChapters}
         onNotify={onNotify}
+      />
+
+      <DiaryPrintOptionsModal
+        open={printOptionsOpen}
+        defaultScope="single"
+        canChooseScope={allEntries.length > 0}
+        singleLabel="仅当前这一篇"
+        totalEntriesCount={Math.max(1, allEntries.length)}
+        busy={printingNow}
+        onClose={() => setPrintOptionsOpen(false)}
+        onConfirm={handleConfirmDraftPrint}
       />
 
       <DatePickerModal

@@ -12,13 +12,16 @@ import {
   AiConfig,
   AppSettings,
   Category,
+  CurrencyCode,
   DailyReviewNote,
+  DiaryChapter,
   DiaryEntry,
   LedgerBook,
   NativePermissionStatus,
   ParseRule,
   PetState,
   RawCapturedEvent,
+  RecurringRule,
   SavedAiReview,
   ScheduleItem,
   Transaction,
@@ -29,6 +32,9 @@ import {
   buildBackupPayload,
   createInitialState,
   downloadTextFile,
+  generateDemoDailyNotes,
+  generateDemoDiaryEntries,
+  generateDemoSchedules,
   generateDemoTransactions,
   LedgerState,
   loadLedgerState,
@@ -39,10 +45,25 @@ import {
   matchAccountOffline,
   matchCategoryOffline,
   mergeTransactionsWithDedup,
-  parseBillCsvFile,
   ParsedCandidate,
   parseRawEventOffline,
 } from './services/parserEngine';
+import { parseMultiFormatBillFile } from './services/importExportService';
+import {
+  buildForeignToPrimarySettlementPair,
+  fetchLiveInternationalRates,
+  getCurrencyMeta,
+  partitionTransactionsByCurrency,
+} from './services/currencyEngine';
+import { materializeDueRecurringTransactions } from './services/recurringEngine';
+import {
+  authenticateMultiUserAccount,
+  DEFAULT_PROFILE_ID,
+  isVaultLockRequired,
+  loadPrivacyVault,
+  PrivacyVaultConfig,
+  verifySinglePasscode,
+} from './services/privacyVault';
 import {
   LanSyncExchangePayload,
   mergeSharedBookTransactions,
@@ -79,11 +100,15 @@ import { QuickAddSheet } from './components/QuickAddSheet';
 import { SharedBookModal } from './components/SharedBookModal';
 import { BiometricLockScreen } from './components/BiometricLockScreen';
 import { LiquidBottomNav } from './components/LiquidBottomNav';
-import { OnboardingModal } from './components/OnboardingModal';
+import { GuideJumpTarget, OnboardingModal } from './components/OnboardingModal';
 import { ThemeDecorOverlay } from './components/ThemeDecorOverlay';
+import { RecurringBillsModal } from './components/RecurringBillsModal';
+import { ExportBillsModal } from './components/ExportBillsModal';
+import { PrivacyAccountModal } from './components/PrivacyAccountModal';
+import { FxLiveStatus } from './components/CurrencyPickerModal';
 import { hapticLight, hapticSuccess } from './services/haptics';
 
-const ONBOARDING_STORAGE_KEY = 'timebook_guide_v1_1';
+const ONBOARDING_STORAGE_KEY = 'timebook_guide_v2_0';
 
 type TabId = 'home' | 'stats' | 'review' | 'pet' | 'settings';
 
@@ -100,7 +125,7 @@ export const App: React.FC = () => {
     pet: false,
     settings: false,
   });
-  const [reviewSubTarget] = useState<{
+  const [reviewSubTarget, setReviewSubTarget] = useState<{
     mode: ReviewSubMode;
     dateKey?: string;
     scope?: 'daily' | 'monthly';
@@ -113,6 +138,17 @@ export const App: React.FC = () => {
   const [reviewActiveSubMode, setReviewActiveSubMode] = useState<ReviewSubMode>('overview');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [bookModalOpen, setBookModalOpen] = useState(false);
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [fxLiveStatus, setFxLiveStatus] = useState<FxLiveStatus>('syncing');
+  const lastFxSyncAtRef = useRef(0);
+  const fxSyncInFlightRef = useRef(false);
+  const lastCaptureConfigSigRef = useRef('');
+  const [privacyVault, setPrivacyVault] = useState<PrivacyVaultConfig>(() => loadPrivacyVault());
+  const [activeProfileId, setActiveProfileId] = useState<string>(
+    () => loadPrivacyVault().activeProfileId || DEFAULT_PROFILE_ID
+  );
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -125,6 +161,10 @@ export const App: React.FC = () => {
 
   const stateRef = useRef<LedgerState>(state);
   stateRef.current = state;
+  const activeProfileIdRef = useRef<string>(activeProfileId);
+  activeProfileIdRef.current = activeProfileId;
+  const privacyVaultRef = useRef<PrivacyVaultConfig>(privacyVault);
+  privacyVaultRef.current = privacyVault;
   const toastTimerRef = useRef<number | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
 
@@ -201,14 +241,86 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const primaryCurrency: CurrencyCode = state.settings.primaryCurrency || 'CNY';
+
+  // 将当前账本流水拆分为「本国主货币账单」与「各外币独立资产舱」（绝不混加失真！）
+  const {
+    primaryTransactions: activeBookPrimaryTransactions,
+    foreignBuckets: activeBookForeignBuckets,
+  } = useMemo(
+    () =>
+      partitionTransactionsByCurrency(
+        activeBookTransactions,
+        primaryCurrency,
+        state.settings.fxRatesToUsd
+      ),
+    [activeBookTransactions, primaryCurrency, state.settings.fxRatesToUsd]
+  );
+
+  const runRecurringMaterialization = useCallback(
+    (sourceState: LedgerState): LedgerState => {
+      if (!sourceState.recurringRules || sourceState.recurringRules.length === 0) {
+        return sourceState;
+      }
+      const res = materializeDueRecurringTransactions({
+        rules: sourceState.recurringRules,
+        existingTransactions: sourceState.transactions,
+        primaryCurrency: sourceState.settings.primaryCurrency || 'CNY',
+        authorName: sourceState.settings.userNickname || '我',
+        authorDeviceId: sourceState.settings.deviceId,
+      });
+      if (res.newTransactions.length === 0) return sourceState;
+      showToast(`已自动记入 ${res.newTransactions.length} 笔到期定期账单`);
+      return {
+        ...sourceState,
+        recurringRules: res.updatedRules,
+        transactions: [...res.newTransactions, ...sourceState.transactions].sort(
+          (a, b) => b.timestamp - a.timestamp
+        ),
+      };
+    },
+    [showToast]
+  );
+
+  const loadAndActivateProfile = useCallback(
+    async (profileId: string, checkLock = false) => {
+      const loaded = await loadLedgerState(profileId);
+      const materialized = runRecurringMaterialization(loaded);
+      setActiveProfileId(profileId);
+      activeProfileIdRef.current = profileId;
+      setState(materialized);
+      const loadedCustom = materialized.settings.activeCustomThemeId
+        ? (materialized.settings.customThemes || []).find(
+            (t) => t.id === materialized.settings.activeCustomThemeId
+          ) || null
+        : null;
+      applyTheme(materialized.settings.themeId, materialized.settings.showNeonGlow, loadedCustom);
+      setHydrated(true);
+
+      if (checkLock) {
+        const curVault = loadPrivacyVault();
+        setPrivacyVault(curVault);
+        const needBiometric = materialized.settings.biometricLockEnabled && isAndroidNative();
+        if (isVaultLockRequired(curVault, needBiometric)) {
+          setIsLocked(true);
+          if (curVault.mode !== 'multi_user' && needBiometric) {
+            window.setTimeout(() => {
+              triggerBiometricUnlock();
+            }, 250);
+          }
+        }
+      }
+    },
+    [runRecurringMaterialization, triggerBiometricUnlock]
+  );
+
   useEffect(() => {
     let alive = true;
-    loadLedgerState().then((loaded) => {
+    const initVault = loadPrivacyVault();
+    setPrivacyVault(initVault);
+    const startProfile = initVault.activeProfileId || DEFAULT_PROFILE_ID;
+    loadAndActivateProfile(startProfile, true).then(() => {
       if (!alive) return;
-      setState(loaded);
-      applyTheme(loaded.settings.themeId, loaded.settings.showNeonGlow);
-      setHydrated(true);
-      // 首次打开本版本时弹出大白话 5 页新手指南（看完或跳过后记录不再重复弹，设置/流水里随时可再看）
       try {
         const seen = localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
         if (!seen) {
@@ -217,36 +329,45 @@ export const App: React.FC = () => {
       } catch {
         // ignore storage access issues
       }
-      if (loaded.settings.biometricLockEnabled && isAndroidNative()) {
-        setIsLocked(true);
-        window.setTimeout(() => {
-          triggerBiometricUnlock();
-        }, 250);
-      }
     });
     return () => {
       alive = false;
     };
-  }, [triggerBiometricUnlock]);
+  }, [loadAndActivateProfile]);
+
+  const activeCustomTheme = useMemo(
+    () =>
+      state.settings.activeCustomThemeId
+        ? (state.settings.customThemes || []).find(
+            (t) => t.id === state.settings.activeCustomThemeId
+          ) || null
+        : null,
+    [state.settings.activeCustomThemeId, state.settings.customThemes]
+  );
 
   useEffect(() => {
-    applyTheme(state.settings.themeId, state.settings.showNeonGlow);
-  }, [state.settings.themeId, state.settings.showNeonGlow]);
+    applyTheme(state.settings.themeId, state.settings.showNeonGlow, activeCustomTheme);
+  }, [state.settings.themeId, state.settings.showNeonGlow, activeCustomTheme]);
 
-  // 防抖异步持久化（320ms），彻底消除打字/点击/切换时频繁 JSON.stringify 同步阻塞造成的掉帧延迟；
-  // 页面切后台或关闭前立刻 flush，确保数据 100% 零丢失
+  // 跨天时自动检查有没有新的到期定期账单
+  useEffect(() => {
+    if (!hydrated) return;
+    setState((prev) => runRecurringMaterialization(prev));
+  }, [todayDateKey, hydrated, runRecurringMaterialization]);
+
+  // 防抖异步持久化（按当前隐私账号空间 profileId 独立落盘，450ms 纯异步 IDB 零主线程卡顿！）
   useEffect(() => {
     if (!hydrated) return;
     const timer = window.setTimeout(() => {
-      saveLedgerState(stateRef.current);
-    }, 320);
+      saveLedgerState(stateRef.current, activeProfileIdRef.current, false);
+    }, 450);
     return () => window.clearTimeout(timer);
   }, [state, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
     const flushNow = () => {
-      saveLedgerState(stateRef.current);
+      saveLedgerState(stateRef.current, activeProfileIdRef.current, true);
     };
     const onVis = () => {
       if (document.visibilityState === 'hidden') flushNow();
@@ -259,7 +380,7 @@ export const App: React.FC = () => {
     };
   }, [hydrated]);
 
-  // 防抖同步原生截屏配置与常用分类，避免每次记账/编辑频繁跨 JNI 桥卡顿 UI
+  // 防抖 + 签名去重同步原生截屏配置与常用分类，配置/分类未变动时完全跳过 JNI 跨桥
   useEffect(() => {
     if (!hydrated) return;
     const timer = window.setTimeout(() => {
@@ -278,18 +399,25 @@ export const App: React.FC = () => {
           .map((c) => c.name);
       };
 
+      const zhipuKey =
+        cur.aiConfig.provider === 'zhipu' || isZhipuApiKey(cur.aiConfig.apiKey)
+          ? sanitizeApiKey(cur.aiConfig.apiKey)
+          : '';
+      const expJson = JSON.stringify(sortNames('expense'));
+      const incJson = JSON.stringify(sortNames('income'));
+      const sig = `${cur.settings.screenshotWatchEnabled}|${cur.settings.deleteScreenshotDefault}|${zhipuKey}|${expJson}|${incJson}`;
+      if (sig === lastCaptureConfigSigRef.current) return;
+      lastCaptureConfigSigRef.current = sig;
+
       syncCaptureConfig({
         floatingEnabled: false,
         screenshotWatchEnabled: cur.settings.screenshotWatchEnabled,
         deleteScreenshotDefault: cur.settings.deleteScreenshotDefault,
-        zhipuApiKey:
-          cur.aiConfig.provider === 'zhipu' || isZhipuApiKey(cur.aiConfig.apiKey)
-            ? sanitizeApiKey(cur.aiConfig.apiKey)
-            : '',
-        expenseCategoriesJson: JSON.stringify(sortNames('expense')),
-        incomeCategoriesJson: JSON.stringify(sortNames('income')),
+        zhipuApiKey: zhipuKey,
+        expenseCategoriesJson: expJson,
+        incomeCategoriesJson: incJson,
       });
-    }, 450);
+    }, 900);
     return () => window.clearTimeout(timer);
   }, [
     hydrated,
@@ -298,7 +426,7 @@ export const App: React.FC = () => {
     state.aiConfig.provider,
     state.aiConfig.apiKey,
     state.categories,
-    state.transactions,
+    state.transactions.length,
   ]);
 
   const petVitals = useMemo(() => computePetVitals(state.pet), [state.pet]);
@@ -577,6 +705,54 @@ export const App: React.FC = () => {
     [permStatus.isNativeAndroid, ingestRawEvents, showToast, switchTab]
   );
 
+  // === 全自动国际实时汇率静默同步（启动、回前台、定时自动实时拉取，告别手动刷新！） ===
+  const syncLiveRatesSilently = useCallback(async (force = false) => {
+    if (fxSyncInFlightRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastFxSyncAtRef.current < 55_000) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setFxLiveStatus('offline');
+      return;
+    }
+    fxSyncInFlightRef.current = true;
+    setFxLiveStatus((prev) => (prev === 'live' ? 'live' : 'syncing'));
+    try {
+      const { rates, updatedAt } = await fetchLiveInternationalRates();
+      lastFxSyncAtRef.current = updatedAt;
+      setFxLiveStatus('live');
+      setState((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          fxRatesToUsd: { ...(prev.settings.fxRatesToUsd || {}), ...rates },
+          fxUpdatedAt: updatedAt,
+        },
+      }));
+    } catch {
+      setFxLiveStatus('offline');
+    } finally {
+      fxSyncInFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    void syncLiveRatesSilently(true);
+    const fxTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncLiveRatesSilently(false);
+      }
+    }, 120_000);
+    const onOnline = () => {
+      void syncLiveRatesSilently(true);
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearInterval(fxTimer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [hydrated, syncLiveRatesSilently]);
+
   useEffect(() => {
     if (!hydrated) return;
     refreshPermissions();
@@ -587,21 +763,27 @@ export const App: React.FC = () => {
         const latestDay = formatDateKey(Date.now());
         setTodayDateKey((prev) => (prev === latestDay ? prev : latestDay));
         refreshPermissions();
+        void syncLiveRatesSilently(false);
         if (stateRef.current.settings.autoSyncOnResume) {
           syncPendingNative(true);
         }
         const s = stateRef.current.settings;
+        const v = privacyVaultRef.current;
+        const needResumeLock =
+          (v.mode === 'multi_user' && v.profiles.length > 0) ||
+          (v.mode === 'passcode' && Boolean(v.singlePasswordHash)) ||
+          (s.biometricLockEnabled && s.biometricLockOnResume && isAndroidNative());
         if (
-          s.biometricLockEnabled &&
-          s.biometricLockOnResume &&
-          isAndroidNative() &&
+          needResumeLock &&
           !isAuthenticatingRef.current &&
           Date.now() - lastUnlockedAtRef.current > 3000
         ) {
           setIsLocked(true);
-          window.setTimeout(() => {
-            triggerBiometricUnlock();
-          }, 200);
+          if (v.mode !== 'multi_user' && s.biometricLockEnabled && isAndroidNative()) {
+            window.setTimeout(() => {
+              triggerBiometricUnlock();
+            }, 200);
+          }
         }
       },
       onShortcutPayload: ingestShortcutPayload,
@@ -623,7 +805,14 @@ export const App: React.FC = () => {
       disposeEnqueued();
       window.clearInterval(dayCheckTimer);
     };
-  }, [hydrated, refreshPermissions, syncPendingNative, ingestShortcutPayload, triggerBiometricUnlock]);
+  }, [
+    hydrated,
+    refreshPermissions,
+    syncPendingNative,
+    ingestShortcutPayload,
+    triggerBiometricUnlock,
+    syncLiveRatesSilently,
+  ]);
 
   const handleSaveTransaction = (
     payload: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>,
@@ -714,6 +903,33 @@ export const App: React.FC = () => {
     });
     showToast('已删除该笔记录');
   };
+
+  const handleBatchDeleteTransactions = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      const now = Date.now();
+      let deletedCount = 0;
+      setState((prev) => {
+        const nextTransactions: Transaction[] = [];
+        for (const t of prev.transactions) {
+          if (!idSet.has(t.id)) {
+            nextTransactions.push(t);
+            continue;
+          }
+          deletedCount += 1;
+          const isSharedTx = (t.bookId || PERSONAL_BOOK_ID) !== PERSONAL_BOOK_ID;
+          if (isSharedTx) {
+            nextTransactions.push({ ...t, deleted: true, updatedAt: now });
+          }
+        }
+        return { ...prev, transactions: nextTransactions };
+      });
+      hapticSuccess();
+      showToast(`已批量删除 ${deletedCount || ids.length} 笔账单`);
+    },
+    [showToast]
+  );
 
   const handleAddCategory = (cat: Omit<Category, 'id'>): Category => {
     const created: Category = {
@@ -943,21 +1159,22 @@ export const App: React.FC = () => {
   const handleImportCsvFile = async (file: File) => {
     try {
       const cur = stateRef.current;
-      const candidates = await parseBillCsvFile(
+      const res = await parseMultiFormatBillFile(
         file,
         cur.merchantMappings,
         cur.categories,
-        cur.accounts
+        cur.accounts,
+        cur.settings.primaryCurrency || 'CNY'
       );
-      if (candidates.length === 0) {
-        showToast('账单文件中未解析到有效收支记录');
+      if (res.candidates.length === 0) {
+        showToast('文件中未解析到有效收支记录，请核对表头或换 CSV/Excel 格式');
         return;
       }
       setState((prev) => {
         const currentBookId = prev.settings.activeBookId || PERSONAL_BOOK_ID;
         const { merged, addedCount, dedupedCount } = mergeTransactionsWithDedup(
           prev.transactions,
-          candidates,
+          res.candidates,
           prev.settings.dedupWindowSeconds,
           currentBookId
         );
@@ -971,13 +1188,216 @@ export const App: React.FC = () => {
                 authorName: prev.settings.userNickname || '我',
               }
         );
-        showToast(`账单导入完成：新增 ${addedCount} 笔，自动去重 ${dedupedCount} 笔`);
+        showToast(
+          `已识别「${res.detectedSource}」：新增 ${addedCount} 笔${dedupedCount > 0 ? `，自动去重 ${dedupedCount} 笔` : ''}`
+        );
         return { ...prev, transactions: tagged };
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : '账单导入失败');
     }
   };
+
+  // === 外币结汇转入本币账户 ===
+  const handleSettleForeignToPrimary = useCallback(
+    (params: {
+      fromCurrency: CurrencyCode;
+      fromAmount: number;
+      rate: number;
+      targetAccountId: string;
+      note?: string;
+    }) => {
+      const cur = stateRef.current;
+      const toCurrency: CurrencyCode = cur.settings.primaryCurrency || 'CNY';
+      const targetAcc =
+        cur.accounts.find((a) => a.id === params.targetAccountId) || cur.accounts[0];
+      const expCat =
+        cur.categories.find((c) => c.type === 'expense' && c.id === 'exp_other') ||
+        cur.categories.find((c) => c.type === 'expense');
+      const incCat =
+        cur.categories.find((c) => c.type === 'income' && c.id === 'inc_invest') ||
+        cur.categories.find((c) => c.type === 'income');
+
+      const { outTx, inTx, convertedAmount } = buildForeignToPrimarySettlementPair({
+        bookId: cur.settings.activeBookId || PERSONAL_BOOK_ID,
+        fromCurrency: params.fromCurrency,
+        fromAmount: params.fromAmount,
+        toCurrency,
+        rate: params.rate,
+        targetAccountId: targetAcc?.id || 'acc_bank',
+        targetAccountName: targetAcc?.name || '储蓄卡',
+        expenseCategoryId: expCat?.id || 'exp_other',
+        incomeCategoryId: incCat?.id || 'inc_other',
+        authorName: cur.settings.userNickname || '我',
+        authorDeviceId: cur.settings.deviceId,
+        note: params.note,
+      });
+
+      setState((prev) => ({
+        ...prev,
+        transactions: [inTx, outTx, ...prev.transactions].sort(
+          (a, b) => b.timestamp - a.timestamp
+        ),
+      }));
+
+      const fromMeta = getCurrencyMeta(params.fromCurrency);
+      const toMeta = getCurrencyMeta(toCurrency);
+      showToast(
+        `结汇成功：${fromMeta.symbol}${params.fromAmount.toFixed(2)} 已转入「${targetAcc?.name || '本币账户'}」+${toMeta.symbol}${convertedAmount.toFixed(2)}`
+      );
+    },
+    [showToast]
+  );
+
+  // === 定期账单管理回调 ===
+  const handleSaveRecurringRule = useCallback(
+    (ruleData: Omit<RecurringRule, 'id' | 'createdAt' | 'updatedAt'>, editingId?: string) => {
+      const now = Date.now();
+      setState((prev) => {
+        const nextRules = editingId
+          ? prev.recurringRules.map((r) =>
+              r.id === editingId ? { ...r, ...ruleData, updatedAt: now } : r
+            )
+          : [
+              {
+                ...ruleData,
+                id: `rec_${now}_${Math.random().toString(36).slice(2, 6)}`,
+                createdAt: now,
+                updatedAt: now,
+              },
+              ...prev.recurringRules,
+            ];
+        return runRecurringMaterialization({ ...prev, recurringRules: nextRules });
+      });
+      showToast(`已保存定期账单「${ruleData.name}」`);
+    },
+    [runRecurringMaterialization, showToast]
+  );
+
+  const handleToggleRecurringRule = useCallback((ruleId: string) => {
+    setState((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.map((r) =>
+        r.id === ruleId ? { ...r, enabled: !r.enabled, updatedAt: Date.now() } : r
+      ),
+    }));
+  }, []);
+
+  const handleDeleteRecurringRule = useCallback(
+    (ruleId: string) => {
+      setState((prev) => ({
+        ...prev,
+        recurringRules: prev.recurringRules.filter((r) => r.id !== ruleId),
+      }));
+      showToast('已删除定期账单');
+    },
+    [showToast]
+  );
+
+  const handleTriggerRecurringNow = useCallback(
+    (rule: RecurringRule) => {
+      const now = Date.now();
+      const created: Transaction = {
+        id: `rec_manual_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        bookId: rule.bookId,
+        type: rule.type,
+        amount: rule.amount,
+        currency: rule.currency || stateRef.current.settings.primaryCurrency || 'CNY',
+        categoryId: rule.categoryId,
+        accountId: rule.accountId,
+        merchant: rule.merchant || rule.name,
+        note: rule.note ? `[定期手动] ${rule.note}` : `[定期手动] ${rule.name}`,
+        timestamp: now,
+        source: 'recurring',
+        authorName: stateRef.current.settings.userNickname || '我',
+        authorDeviceId: stateRef.current.settings.deviceId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        transactions: [created, ...prev.transactions].sort((a, b) => b.timestamp - a.timestamp),
+      }));
+      const sym = getCurrencyMeta(created.currency).symbol;
+      showToast(
+        `已立即记入「${rule.name}」${rule.type === 'expense' ? '-' : '+'}${sym}${rule.amount.toFixed(2)}`
+      );
+    },
+    [showToast]
+  );
+
+  // === 自定义密码 & 家庭多账号独立空间解锁回调 ===
+  const handleUnlockSinglePassword = useCallback(async (password: string) => {
+    const res = await verifySinglePasscode(privacyVaultRef.current, password);
+    setPrivacyVault(res.vault);
+    if (res.ok) {
+      lastUnlockedAtRef.current = Date.now();
+      setIsLocked(false);
+      setBioError(null);
+    } else {
+      setBioError(res.error || '密码不正确');
+    }
+  }, []);
+
+  const handleUnlockMultiUser = useCallback(
+    async (username: string, password: string) => {
+      const res = await authenticateMultiUserAccount(privacyVaultRef.current, username, password);
+      setPrivacyVault(res.vault);
+      if (res.ok && res.profile) {
+        // 先将旧空间保存落盘，再无缝切入登录成功的独立隐私空间！
+        await saveLedgerState(stateRef.current, activeProfileIdRef.current);
+        await loadAndActivateProfile(res.profile.id, false);
+        lastUnlockedAtRef.current = Date.now();
+        setIsLocked(false);
+        setBioError(null);
+        showToast(`欢迎回来，${res.profile.displayName}（已进入专属隐私空间）`);
+      } else {
+        setBioError(res.error || '账号名或密码不正确');
+      }
+    },
+    [loadAndActivateProfile, showToast]
+  );
+
+  const handleLockAndSwitchAccount = useCallback(async () => {
+    await saveLedgerState(stateRef.current, activeProfileIdRef.current);
+    setBioError(null);
+    setIsLocked(true);
+  }, []);
+
+  const openSettingsSection = useCallback(
+    (section: SettingsSectionKey) => {
+      setSettingsOpenTarget({ section, nonce: Date.now() });
+      switchTab('settings');
+    },
+    [switchTab]
+  );
+
+  // === 互动新手指南「立刻去试试」直达路由 ===
+  const handleGuideJump = useCallback(
+    (target: GuideJumpTarget) => {
+      if (target === 'auto') {
+        openSettingsSection('auto');
+      } else if (target === 'theme') {
+        openSettingsSection('theme');
+      } else if (target === 'privacy') {
+        switchTab('settings');
+        setPrivacyModalOpen(true);
+      } else if (target === 'recurring') {
+        switchTab('home');
+        setRecurringModalOpen(true);
+      } else if (target === 'stats') {
+        switchTab('home');
+        setEditingTx(null);
+        setSheetOpen(true);
+      } else if (target === 'diary') {
+        setReviewSubTarget({ mode: 'diary', nonce: Date.now() });
+        switchTab('review');
+      } else if (target === 'pet') {
+        switchTab('pet');
+      }
+    },
+    [openSettingsSection, switchTab]
+  );
 
   const handleExportBackup = () => {
     const payload = buildBackupPayload(stateRef.current);
@@ -1012,30 +1432,113 @@ export const App: React.FC = () => {
     );
   };
 
-  const navItems: Array<{
-    id: TabId;
-    label: string;
-    icon: React.ComponentType<{ size?: number }>;
-    alertDot?: boolean;
-  }> = [
-    { id: 'home', label: '流水', icon: WalletCards },
-    { id: 'stats', label: '曲线', icon: Activity },
-    { id: 'review', label: '日历', icon: CalendarDays },
-    { id: 'pet', label: '萌宠', icon: Cat, alertDot: petNeedsAlert },
-    { id: 'settings', label: '设置', icon: Settings },
-  ];
-
-  const openSettingsSection = useCallback(
-    (section: SettingsSectionKey) => {
-      setSettingsOpenTarget({ section, nonce: Date.now() });
-      switchTab('settings');
-    },
-    [switchTab]
+  const navItems = useMemo<
+    Array<{
+      id: TabId;
+      label: string;
+      icon: React.ComponentType<{ size?: number }>;
+      alertDot?: boolean;
+    }>
+  >(
+    () => [
+      { id: 'home', label: '流水', icon: WalletCards },
+      { id: 'stats', label: '曲线', icon: Activity },
+      { id: 'review', label: '日历', icon: CalendarDays },
+      { id: 'pet', label: '萌宠', icon: Cat, alertDot: petNeedsAlert },
+      { id: 'settings', label: '设置', icon: Settings },
+    ],
+    [petNeedsAlert]
   );
+
+  const handleLoadDemoData = useCallback(() => {
+    const bookId = stateRef.current.settings.activeBookId || PERSONAL_BOOK_ID;
+    const demoTxs = generateDemoTransactions();
+    const demoDiaries = generateDemoDiaryEntries();
+    const demoNotes = generateDemoDailyNotes();
+    const demoScheds = generateDemoSchedules();
+    const hadBackup = Boolean(stateRef.current.demoBackupSnapshot);
+
+    setState((prev) => {
+      // 若尚未处于体验模式，先将用户真实原数据完整拍快照，支持随时 100% 无损撤销恢复！
+      const backupSnapshot = prev.demoBackupSnapshot || {
+        savedAt: Date.now(),
+        bookId,
+        transactions: prev.transactions.filter((t) => (t.bookId || PERSONAL_BOOK_ID) === bookId),
+        diaryEntries: { ...prev.diaryEntries },
+        dailyNotes: { ...prev.dailyNotes },
+        schedules: [...prev.schedules],
+      };
+
+      return {
+        ...prev,
+        demoBackupSnapshot: backupSnapshot,
+        transactions: [
+          ...prev.transactions.filter((t) => (t.bookId || PERSONAL_BOOK_ID) !== bookId),
+          ...demoTxs.map((t) => ({
+            ...t,
+            bookId,
+            authorName: prev.settings.userNickname || '我',
+            authorDeviceId: prev.settings.deviceId,
+          })),
+        ],
+        diaryEntries: {
+          ...prev.diaryEntries,
+          ...demoDiaries,
+        },
+        dailyNotes: {
+          ...prev.dailyNotes,
+          ...demoNotes,
+        },
+        schedules: [
+          ...demoScheds,
+          ...prev.schedules.filter((s) => !s.id.startsWith('demo_sched_')),
+        ],
+      };
+    });
+
+    showToast(
+      hadBackup
+        ? '已刷新体验账单与 4 篇图文手绘日记（原数据备份仍在）'
+        : '已填入体验账单和 4 篇图文日记（已备份原数据，随时可一键撤销恢复）'
+    );
+  }, [showToast]);
+
+  const handleRestoreDemoBackup = useCallback(() => {
+    const snap = stateRef.current.demoBackupSnapshot;
+    if (!snap) {
+      showToast('当前没有可撤销的体验备份');
+      return;
+    }
+    setState((prev) => {
+      const targetBookId = snap.bookId || PERSONAL_BOOK_ID;
+      return {
+        ...prev,
+        demoBackupSnapshot: null,
+        transactions: [
+          ...prev.transactions.filter((t) => (t.bookId || PERSONAL_BOOK_ID) !== targetBookId),
+          ...snap.transactions,
+        ],
+        diaryEntries: { ...snap.diaryEntries },
+        dailyNotes: { ...snap.dailyNotes },
+        schedules: [...snap.schedules],
+      };
+    });
+    showToast('已撤销体验数据，完整恢复你原来的账单与日记 ✨');
+  }, [showToast]);
+
+  const demoBackupSummary = useMemo(() => {
+    const snap = state.demoBackupSnapshot;
+    if (!snap) return undefined;
+    const txCount = snap.transactions.filter((t) => !t.deleted).length;
+    const diaryCount = Object.keys(snap.diaryEntries || {}).length;
+    return `已安全备份你原来的 ${txCount} 笔账单和 ${diaryCount} 篇日记`;
+  }, [state.demoBackupSnapshot]);
 
   return (
     <div className="app-shell">
-      <ThemeDecorOverlay themeId={state.settings.themeId} />
+      <ThemeDecorOverlay
+        themeId={activeCustomTheme ? activeCustomTheme.decorStyle : state.settings.themeId}
+      />
       {toast && <div className="toast-banner">{toast}</div>}
 
       <main ref={mainScrollRef} className="scroll-container">
@@ -1050,6 +1553,7 @@ export const App: React.FC = () => {
               accounts={state.accounts}
               dailyNotes={state.dailyNotes}
               schedules={state.schedules}
+              recurringRules={state.recurringRules}
               aiReviews={state.aiReviews}
               settings={state.settings}
               permStatus={permStatus}
@@ -1061,9 +1565,23 @@ export const App: React.FC = () => {
                 setEditingTx(tx);
                 setSheetOpen(true);
               }}
+              onBatchDeleteTransactions={handleBatchDeleteTransactions}
               onOpenAutoSettings={() => openSettingsSection('auto')}
               onOpenBookModal={() => setBookModalOpen(true)}
               onOpenGuide={() => setOnboardingOpen(true)}
+              hasDemoBackup={Boolean(state.demoBackupSnapshot)}
+              onRestoreDemoBackup={handleRestoreDemoBackup}
+              foreignBuckets={activeBookForeignBuckets}
+              fxLiveStatus={fxLiveStatus}
+              onSettleForeignToPrimary={handleSettleForeignToPrimary}
+              recurringCount={
+                state.recurringRules.filter(
+                  (r) => r.enabled && r.bookId === (activeBook?.id || PERSONAL_BOOK_ID)
+                ).length
+              }
+              onOpenRecurringModal={() => setRecurringModalOpen(true)}
+              onTriggerRecurringNow={handleTriggerRecurringNow}
+              onOpenExportModal={() => setExportModalOpen(true)}
             />
           </div>
         )}
@@ -1072,7 +1590,7 @@ export const App: React.FC = () => {
           <div className={activeTab === 'stats' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <StatsView
               isActive={activeTab === 'stats'}
-              transactions={activeBookTransactions}
+              transactions={activeBookPrimaryTransactions}
               categories={state.categories}
               accounts={state.accounts}
               dailyNotes={state.dailyNotes}
@@ -1091,7 +1609,7 @@ export const App: React.FC = () => {
           <div className={activeTab === 'review' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <ReviewView
               isActive={activeTab === 'review'}
-              transactions={activeBookTransactions}
+              transactions={activeBookPrimaryTransactions}
               categories={state.categories}
               accounts={state.accounts}
               dailyNotes={state.dailyNotes}
@@ -1130,6 +1648,9 @@ export const App: React.FC = () => {
                     customDiaryTags: (prev.settings.customDiaryTags || []).filter((t) => t !== tag),
                   },
                 }))
+              }
+              onUpdateDiaryChapters={(chapters: DiaryChapter[]) =>
+                handleUpdateSettings({ diaryChapters: chapters })
               }
               onSubModeChange={setReviewActiveSubMode}
               onAddSchedule={handleAddSchedule}
@@ -1211,22 +1732,10 @@ export const App: React.FC = () => {
               onImportCsvFile={handleImportCsvFile}
               onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
-              onLoadDemoData={() => {
-                const bookId = stateRef.current.settings.activeBookId || PERSONAL_BOOK_ID;
-                setState((prev) => ({
-                  ...prev,
-                  transactions: [
-                    ...prev.transactions.filter((t) => (t.bookId || PERSONAL_BOOK_ID) !== bookId),
-                    ...generateDemoTransactions().map((t) => ({
-                      ...t,
-                      bookId,
-                      authorName: prev.settings.userNickname || '我',
-                      authorDeviceId: prev.settings.deviceId,
-                    })),
-                  ],
-                }));
-                showToast('已为当前账本加载 10 天演示收支数据');
-              }}
+              onLoadDemoData={handleLoadDemoData}
+              hasDemoBackup={Boolean(state.demoBackupSnapshot)}
+              demoBackupSummary={demoBackupSummary}
+              onRestoreDemoBackup={handleRestoreDemoBackup}
               onClearAllTransactions={() => {
                 const bookId = stateRef.current.settings.activeBookId || PERSONAL_BOOK_ID;
                 setState((prev) => ({
@@ -1238,6 +1747,11 @@ export const App: React.FC = () => {
                 showToast('已清空当前账本交易流水');
               }}
               onOpenOnboarding={() => setOnboardingOpen(true)}
+              privacyVault={privacyVault}
+              onOpenPrivacyModal={() => setPrivacyModalOpen(true)}
+              onLockAndSwitchAccount={handleLockAndSwitchAccount}
+              onOpenExportModal={() => setExportModalOpen(true)}
+              fxLiveStatus={fxLiveStatus}
               onNotify={showToast}
             />
           </div>
@@ -1273,18 +1787,65 @@ export const App: React.FC = () => {
         onSelect={switchTab}
       />
 
-      {/* 自定义添加/编辑弹窗 */}
+      {/* 自定义添加/编辑弹窗（支持主题化国家货币弹窗 + 实时汇率换算预览） */}
       <QuickAddSheet
         open={sheetOpen}
         editingTx={editingTx}
         categories={state.categories}
         accounts={state.accounts}
         currencySymbol={state.settings.currencySymbol}
+        primaryCurrency={primaryCurrency}
+        fxRatesToUsd={state.settings.fxRatesToUsd}
+        fxUpdatedAt={state.settings.fxUpdatedAt}
+        fxLiveStatus={fxLiveStatus}
         onClose={() => setSheetOpen(false)}
         onSave={handleSaveTransaction}
         onDelete={handleDeleteTransaction}
         onAddCategory={handleAddCategory}
         onAddAccount={handleAddAccount}
+      />
+
+      {/* 定期固定账单弹窗 */}
+      <RecurringBillsModal
+        open={recurringModalOpen}
+        bookId={activeBook?.id || PERSONAL_BOOK_ID}
+        primaryCurrency={primaryCurrency}
+        fxRatesToUsd={state.settings.fxRatesToUsd}
+        fxUpdatedAt={state.settings.fxUpdatedAt}
+        fxLiveStatus={fxLiveStatus}
+        rules={state.recurringRules}
+        categories={state.categories}
+        accounts={state.accounts}
+        onClose={() => setRecurringModalOpen(false)}
+        onSaveRule={handleSaveRecurringRule}
+        onToggleRule={handleToggleRecurringRule}
+        onDeleteRule={handleDeleteRecurringRule}
+        onTriggerNow={handleTriggerRecurringNow}
+        onNotify={showToast}
+      />
+
+      {/* 多格式账单导入 & 导出弹窗 */}
+      <ExportBillsModal
+        open={exportModalOpen}
+        bookName={activeBook?.name || '独享小金库'}
+        transactions={activeBookTransactions}
+        categories={state.categories}
+        accounts={state.accounts}
+        primaryCurrency={primaryCurrency}
+        onClose={() => setExportModalOpen(false)}
+        onImportMultiFormatFile={handleImportCsvFile}
+        onExportFullJsonBackup={handleExportBackup}
+        onNotify={showToast}
+      />
+
+      {/* 密码锁 & 家庭多账号独立隐私空间管理弹窗 */}
+      <PrivacyAccountModal
+        open={privacyModalOpen}
+        vault={privacyVault}
+        onClose={() => setPrivacyModalOpen(false)}
+        onVaultChanged={(next) => setPrivacyVault(next)}
+        onLockAndSwitchAccount={handleLockAndSwitchAccount}
+        onNotify={showToast}
       />
 
       {/* 多人账本、管理员邀请与局域网双向同步弹窗 */}
@@ -1348,18 +1909,23 @@ export const App: React.FC = () => {
         onNotify={showToast}
       />
 
-      {/* 指纹安全锁屏覆盖层 */}
+      {/* 指纹 + 自定义密码 + 家庭多账号独立隐私空间锁屏 */}
       {isLocked && (
         <BiometricLockScreen
+          vault={privacyVault}
+          biometricEnabled={state.settings.biometricLockEnabled && isAndroidNative()}
           verifying={bioVerifying}
           errorMsg={bioError}
-          onUnlockClick={triggerBiometricUnlock}
+          onUnlockBiometric={triggerBiometricUnlock}
+          onUnlockSinglePassword={handleUnlockSinglePassword}
+          onUnlockMultiUser={handleUnlockMultiUser}
         />
       )}
 
-      {/* 极简 3 页首次开箱引导（老用户自动跳过） */}
+      {/* 7 页强交互详细功能指南 */}
       <OnboardingModal
         open={onboardingOpen && !isLocked}
+        onJumpToFeature={handleGuideJump}
         onFinish={() => {
           setOnboardingOpen(false);
           try {

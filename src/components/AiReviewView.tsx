@@ -266,7 +266,7 @@ export const AiReviewView: React.FC<AiReviewViewProps> = ({
           >
             {previewSummary.incomeTotal - previewSummary.expenseTotal >= 0 ? '+' : ''}
             {settings.currencySymbol}
-            {(previewSummary.incomeTotal - previewSummary.expenseTotal).toFixed(1)}
+            {(previewSummary.incomeTotal - previewSummary.expenseTotal).toFixed(2)}
           </div>
         </div>
 

@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowDownUp,
+  Bookmark,
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   Edit3,
+  FolderPlus,
   Image as ImageIcon,
   List,
   Loader2,
@@ -16,7 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { DiaryEntry, DiaryPaperId, DiaryPhoto, DiaryWeather } from '../types/ledger';
+import { DiaryChapter, DiaryEntry, DiaryPaperId, DiaryPhoto, DiaryWeather } from '../types/ledger';
 import { getHolidayInfo } from '../data/holidays';
 import {
   ALL_PAPER_IDS,
@@ -38,16 +42,21 @@ import {
 } from './DiaryHandDrawnIcons';
 import { hapticLight, hapticMedium } from '../services/haptics';
 import { SafeDeleteModal } from './SafeDeleteModal';
+import { DiaryPrintOptionsModal, DiaryPrintSelection } from './DiaryPrintOptionsModal';
 
 interface DiaryBookModalProps {
   open: boolean;
   entries: DiaryEntry[];
+  chapters?: DiaryChapter[];
   initialDateKey?: string | null;
   onClose: () => void;
   onEditEntry: (dateKey: string) => void;
   onDeleteEntry: (dateKey: string) => void;
+  onUpdateChapters?: (chapters: DiaryChapter[]) => void;
   onNotify: (msg: string) => void;
 }
+
+const CHAPTER_COLORS = ['#C2671E', '#DE4E86', '#0E8F7F', '#4F46E5', '#8B5CF6', '#D97706'];
 
 const WEEK_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -195,15 +204,72 @@ export const DiaryPhotoCollage: React.FC<{
 export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
   open,
   entries,
+  chapters = [],
   onClose,
   onEditEntry,
   onDeleteEntry,
+  onUpdateChapters,
   onNotify,
 }) => {
-  const sortedEntries = useMemo(
-    () => [...entries].sort((a, b) => b.dateKey.localeCompare(a.dateKey)),
-    [entries]
+  // 默认按时间正序排好（第1页是最早一篇，按成长时间一页一页向后翻），也支持一键切倒序
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const chronoEntries = useMemo(
+    () =>
+      [...entries].sort((a, b) =>
+        sortAsc ? a.dateKey.localeCompare(b.dateKey) : b.dateKey.localeCompare(a.dateKey)
+      ),
+    [entries, sortAsc]
   );
+
+  // 若用户编排了自定义章节，则全书页码顺序也按「章节顺序（章内按时间顺序）→ 未分卷散页」编排，翻书与目录 100% 同步！
+  const { sortedEntries, tocSections } = useMemo(() => {
+    const entryMap = new Map(chronoEntries.map((e) => [e.dateKey, e]));
+    const assigned = new Set<string>();
+    const ordered: DiaryEntry[] = [];
+    const sections: Array<{
+      chapter: DiaryChapter | null;
+      items: Array<{ entry: DiaryEntry; bookPage: number; targetPageIdx: number }>;
+    }> = [];
+
+    for (const ch of chapters) {
+      const chEntries = (ch.entryDateKeys || [])
+        .map((dk) => entryMap.get(dk))
+        .filter((e): e is DiaryEntry => Boolean(e))
+        .sort((a, b) =>
+          sortAsc ? a.dateKey.localeCompare(b.dateKey) : b.dateKey.localeCompare(a.dateKey)
+        );
+      const secItems: Array<{ entry: DiaryEntry; bookPage: number; targetPageIdx: number }> = [];
+      for (const e of chEntries) {
+        if (assigned.has(e.dateKey)) continue;
+        assigned.add(e.dateKey);
+        ordered.push(e);
+        const bookPage = ordered.length;
+        secItems.push({ entry: e, bookPage, targetPageIdx: bookPage + 1 });
+      }
+      sections.push({ chapter: ch, items: secItems });
+    }
+
+    const unassignedItems: Array<{ entry: DiaryEntry; bookPage: number; targetPageIdx: number }> = [];
+    for (const e of chronoEntries) {
+      if (assigned.has(e.dateKey)) continue;
+      ordered.push(e);
+      const bookPage = ordered.length;
+      unassignedItems.push({ entry: e, bookPage, targetPageIdx: bookPage + 1 });
+    }
+    if (unassignedItems.length > 0 || sections.length === 0) {
+      sections.push({ chapter: null, items: unassignedItems });
+    }
+    return { sortedEntries: ordered, tocSections: sections };
+  }, [chronoEntries, chapters, sortAsc]);
+
+  // 章节新建/编排抽屉状态
+  const [chapterEditorOpen, setChapterEditorOpen] = useState(false);
+  const [editingChapterId, setEditingChapterId] = useState<string | null>(null);
+  const [chapterTitleInput, setChapterTitleInput] = useState('');
+  const [chapterColorInput, setChapterColorInput] = useState(CHAPTER_COLORS[0]);
+  const [chapterPickedKeys, setChapterPickedKeys] = useState<string[]>([]);
+  const [pendingDeleteChapter, setPendingDeleteChapter] = useState<DiaryChapter | null>(null);
 
   /**
    * 真正实体精装书三层结构：
@@ -220,6 +286,8 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
   const [paperFilter, setPaperFilter] = useState<'all' | DiaryPaperId>('all');
 
   const [busyAction, setBusyAction] = useState<'print' | 'save' | 'printAll' | null>(null);
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [printDefaultScope, setPrintDefaultScope] = useState<'single' | 'all'>('all');
   const [previewPhoto, setPreviewPhoto] = useState<DiaryPhoto | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -234,9 +302,71 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
       setSearchText('');
       setPaperFilter('all');
       setConfirmDelete(false);
+      setChapterEditorOpen(false);
+      setPendingDeleteChapter(null);
       setPreviewPhoto(null);
     }
   }, [open]);
+
+  const openNewChapterEditor = () => {
+    hapticLight();
+    setEditingChapterId(null);
+    setChapterTitleInput(`第${chapters.length + 1}章 · `);
+    setChapterColorInput(CHAPTER_COLORS[chapters.length % CHAPTER_COLORS.length]);
+    setChapterPickedKeys([]);
+    setChapterEditorOpen(true);
+  };
+
+  const openEditChapter = (ch: DiaryChapter) => {
+    hapticLight();
+    setEditingChapterId(ch.id);
+    setChapterTitleInput(ch.title);
+    setChapterColorInput(ch.color || CHAPTER_COLORS[0]);
+    setChapterPickedKeys([...(ch.entryDateKeys || [])]);
+    setChapterEditorOpen(true);
+  };
+
+  const handleSaveChapter = () => {
+    const cleanTitle = chapterTitleInput.trim();
+    if (!cleanTitle) {
+      onNotify('先给这个章节起个名字吧');
+      return;
+    }
+    const pickedSet = new Set(chapterPickedKeys);
+    // 将已被选入本章节的日记从其他章节移除，保持归属唯一清爽
+    const cleanedOthers = chapters
+      .filter((c) => c.id !== editingChapterId)
+      .map((c) => ({
+        ...c,
+        entryDateKeys: (c.entryDateKeys || []).filter((dk) => !pickedSet.has(dk)),
+      }));
+
+    let nextChapters: DiaryChapter[];
+    if (editingChapterId) {
+      nextChapters = chapters.map((c) =>
+        c.id === editingChapterId
+          ? { ...c, title: cleanTitle, color: chapterColorInput, entryDateKeys: chapterPickedKeys }
+          : { ...c, entryDateKeys: (c.entryDateKeys || []).filter((dk) => !pickedSet.has(dk)) }
+      );
+    } else {
+      const created: DiaryChapter = {
+        id: `chap_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        title: cleanTitle,
+        color: chapterColorInput,
+        entryDateKeys: chapterPickedKeys,
+        createdAt: Date.now(),
+      };
+      nextChapters = [...cleanedOthers, created];
+    }
+    onUpdateChapters?.(nextChapters);
+    setChapterEditorOpen(false);
+    onNotify(editingChapterId ? `已更新章节「${cleanTitle}」` : `已创建章节「${cleanTitle}」`);
+  };
+
+  const handleDeleteChapterConfirmed = (ch: DiaryChapter) => {
+    onUpdateChapters?.(chapters.filter((c) => c.id !== ch.id));
+    onNotify(`已解散章节「${ch.title}」（里面的日记均完整保留）`);
+  };
 
   const maxPageIdx = sortedEntries.length + 1; // 0=封面, 1=目录, 2..N+1=正文
   useEffect(() => {
@@ -308,18 +438,11 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
     }
   };
 
-  const handlePrintCurrent = async () => {
+  const handlePrintCurrent = () => {
     if (!activeEntry || busyAction) return;
-    hapticMedium();
-    setBusyAction('print');
-    try {
-      await printDiaryPagesColor([activeEntry], `时光记本_${activeEntry.dateKey}`);
-      onNotify('已唤起彩印/PDF 预览 ✨');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : '彩印准备失败');
-    } finally {
-      setBusyAction(null);
-    }
+    hapticLight();
+    setPrintDefaultScope('single');
+    setPrintModalOpen(true);
   };
 
   const handleSaveCurrentImage = async () => {
@@ -339,16 +462,40 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
     }
   };
 
-  const handlePrintWholeBook = async () => {
+  const handlePrintWholeBook = () => {
     if (sortedEntries.length === 0 || busyAction) return;
+    hapticLight();
+    setPrintDefaultScope('all');
+    setPrintModalOpen(true);
+  };
+
+  const handleConfirmPrint = async (selection: DiaryPrintSelection) => {
+    if (busyAction) return;
+    const targets =
+      selection.scope === 'single' && activeEntry
+        ? [activeEntry]
+        : sortedEntries.slice(0, 20);
+    if (targets.length === 0) return;
+
     hapticMedium();
-    setBusyAction('printAll');
+    setBusyAction(selection.scope === 'all' ? 'printAll' : 'print');
     try {
-      const batch = sortedEntries.slice(0, 12);
-      await printDiaryPagesColor(batch, `时光记本_手绘日记册_${batch.length}页`);
-      onNotify(`已生成 ${batch.length} 页手绘彩印绘本 PDF ✨`);
+      const jobName =
+        selection.scope === 'single' && activeEntry
+          ? `时光记本_${activeEntry.dateKey}_${selection.paperSize}`
+          : `时光记本_手绘日记册_${selection.paperSize}`;
+      const res = await printDiaryPagesColor(targets, jobName, {
+        paperSize: selection.paperSize,
+        includeCover: selection.includeCover,
+        includeToc: selection.includeToc,
+        bookTitle: '时光日记册',
+      });
+      setPrintModalOpen(false);
+      onNotify(
+        `已生成 ${res.totalPages} 页 ${selection.paperSize} 手绘彩印${selection.includeCover ? '（含封面）' : ''}${selection.includeToc ? '（含目录）' : ''} ✨`
+      );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '整本彩印准备失败');
+      onNotify(err instanceof Error ? err.message : '彩印准备失败');
     } finally {
       setBusyAction(null);
     }
@@ -444,7 +591,7 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {pageIdx === 1 && totalEntries > 0 && (
+            {(pageIdx === 0 || pageIdx === 1) && totalEntries > 0 && (
               <button
                 type="button"
                 disabled={busyAction !== null}
@@ -520,12 +667,18 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
           </div>
         </div>
 
-        {/* 3D 翻页核心舞台 */}
+        {/* 3D 物理方向翻页核心舞台（附纸页掠光折痕阴影层） */}
         <div
           className="book-stage-3d flex-1 min-h-0 overflow-hidden relative"
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
         >
+          {turnDir !== 'none' && turnNonce > 0 && (
+            <div
+              key={`sweep_${turnNonce}`}
+              className={turnDir === 'next' ? 'book-fold-sweep-next' : 'book-fold-sweep-prev'}
+            />
+          )}
           <div
             key={`page_${pageIdx}_${turnNonce}`}
             className={`w-full h-full overflow-y-auto ${turnAnimClass}`}
@@ -668,21 +821,50 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
                   </div>
                 </div>
 
-                {/* 书本目录标题装饰栏 */}
+                {/* 书本目录标题装饰栏 + 时间顺序切换 + 自定义章节按钮 */}
                 <div
-                  className="flex items-center justify-between px-1 pb-1.5 shrink-0"
+                  className="flex items-center justify-between gap-2 px-1 pb-1.5 shrink-0"
                   style={{ borderBottom: '1px dashed rgba(168, 139, 104, 0.4)' }}
                 >
-                  <span className="text-[11px] font-extrabold tracking-wider" style={{ color: '#7D5B36' }}>
-                    CONTENTS · 书册目录
+                  <span className="text-[11px] font-extrabold tracking-wider truncate" style={{ color: '#7D5B36' }}>
+                    CONTENTS · 目录
                   </span>
-                  <span className="text-[10px]" style={{ color: '#A58E72' }}>
-                    点击任意篇章即刻翻页
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        hapticLight();
+                        setSortAsc((v) => !v);
+                      }}
+                      className="px-2 py-0.5 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      style={{
+                        background: '#F3EAD8',
+                        color: '#7C5A34',
+                        border: '1px solid #E2D1B5',
+                      }}
+                    >
+                      <ArrowDownUp size={10} />
+                      <span>{sortAsc ? '时间正序' : '时间倒序'}</span>
+                    </button>
+                    {onUpdateChapters && (
+                      <button
+                        type="button"
+                        onClick={openNewChapterEditor}
+                        className="px-2 py-0.5 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background: '#8B5E34',
+                          color: '#FFFDF8',
+                        }}
+                      >
+                        <FolderPlus size={10} />
+                        <span>加章节</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {/* 目录索引列表 */}
-                <div className="space-y-1.5 flex-1">
+                {/* 目录索引列表（按自定义章节分组 + 章内严格按时间顺序排页） */}
+                <div className="space-y-3 flex-1">
                   {filteredToc.length === 0 ? (
                     <div
                       className="py-12 text-center rounded-2xl text-xs space-y-1.5"
@@ -705,80 +887,156 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
                       </div>
                     </div>
                   ) : (
-                    filteredToc.map(({ entry, bookPage, targetPageIdx }) => {
-                      const pMeta = resolvePaperMeta(entry.paperStyle, entry.weather);
-                      const wMeta = WEATHER_PAPER_META[entry.weather] || WEATHER_PAPER_META.sunny;
-                      const hol = getHolidayInfo(entry.dateKey);
-                      return (
-                        <button
-                          key={entry.dateKey}
-                          type="button"
-                          onClick={() => goToPage(targetPageIdx)}
-                          className="w-full text-left px-3 py-2.5 rounded-2xl flex items-center gap-2.5 cursor-pointer transition-all active:scale-[0.99]"
-                          style={{
-                            background: '#FFFDF8',
-                            border: '1px solid #E9DEC9',
-                          }}
-                        >
-                          {/* 微缩水彩信纸 + 原创手绘心情团子标 */}
-                          <span
-                            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-xs"
-                            style={{
-                              backgroundImage: `url("${pMeta.paperUrl}")`,
-                              backgroundSize: 'cover',
-                              border: `1.5px solid ${pMeta.border}`,
-                            }}
-                            title={`${pMeta.label} · ${wMeta.label}`}
-                          >
-                            <HandDrawnMoodIcon mood={entry.mood} size={22} />
-                          </span>
+                    (() => {
+                      const visibleKeySet = new Set(filteredToc.map((f) => f.entry.dateKey));
+                      return tocSections.map((sec, sIdx) => {
+                        const visibleItems = sec.items.filter((it) =>
+                          visibleKeySet.has(it.entry.dateKey)
+                        );
+                        if (!sec.chapter && visibleItems.length === 0) return null;
+                        if (sec.chapter && (searchText.trim() || paperFilter !== 'all') && visibleItems.length === 0) {
+                          return null;
+                        }
+                        return (
+                          <div key={sec.chapter ? sec.chapter.id : `unassigned_${sIdx}`} className="space-y-1.5">
+                            {sec.chapter ? (
+                              <div className="flex items-center justify-between gap-2 px-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className="w-2.5 h-4 rounded-full shrink-0"
+                                    style={{ background: sec.chapter.color || '#C2671E' }}
+                                  />
+                                  <Bookmark size={12} style={{ color: sec.chapter.color || '#C2671E' }} className="shrink-0" />
+                                  <span className="text-xs font-extrabold truncate" style={{ color: '#4B3219' }}>
+                                    {sec.chapter.title}
+                                  </span>
+                                  <span className="text-[10px] shrink-0" style={{ color: '#9A8268' }}>
+                                    ({visibleItems.length}篇)
+                                  </span>
+                                </div>
+                                {onUpdateChapters && (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditChapter(sec.chapter!)}
+                                      className="px-2 py-0.5 rounded-lg text-[10px] font-semibold cursor-pointer"
+                                      style={{
+                                        background: '#F3EAD8',
+                                        color: '#7C5A34',
+                                      }}
+                                    >
+                                      选日记
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPendingDeleteChapter(sec.chapter!)}
+                                      className="p-1 rounded-lg cursor-pointer"
+                                      style={{ color: '#B45309' }}
+                                      title="解散该章节"
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ) : chapters.length > 0 ? (
+                              <div className="text-[10.5px] font-bold px-1" style={{ color: '#9A8268' }}>
+                                未分卷 · 散页时光 ({visibleItems.length}篇)
+                              </div>
+                            ) : null}
 
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className="text-xs font-bold truncate"
-                                style={{ color: '#3B2D1F' }}
+                            {visibleItems.length === 0 && sec.chapter ? (
+                              <button
+                                type="button"
+                                onClick={() => openEditChapter(sec.chapter!)}
+                                className="w-full py-3 rounded-xl text-[11px] cursor-pointer"
+                                style={{
+                                  background: 'rgba(255,253,248,0.7)',
+                                  border: '1px dashed #DFCCA8',
+                                  color: '#9A8268',
+                                }}
                               >
-                                {entry.title.trim() || `${entry.dateKey.slice(5)} 手绘小记`}
-                              </span>
-                              {hol && (
-                                <span
-                                  className="px-1.5 py-0.5 rounded-full text-[9px] font-bold shrink-0"
-                                  style={{ background: '#FEF3C7', color: '#B45309' }}
-                                >
-                                  {hol.shortName}
-                                </span>
-                              )}
-                              {entry.images && entry.images.length > 0 && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 text-[9.5px] shrink-0"
-                                  style={{ color: '#8A6B49' }}
-                                >
-                                  <ImageIcon size={10} />
-                                  {entry.images.length}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10.5px] truncate mt-0.5 flex items-center gap-1" style={{ color: '#8F7960' }}>
-                              <span>{entry.dateKey}</span>
-                              <span>·</span>
-                              <HandDrawnWeatherIcon weather={entry.weather} size={12} className="shrink-0" />
-                              <span className="truncate">{entry.content.trim() || '一页安静的记忆'}</span>
-                            </div>
-                          </div>
+                                该章节还没有收入日记，点此勾选日期归入本章节 +
+                              </button>
+                            ) : (
+                              visibleItems.map(({ entry, bookPage, targetPageIdx }) => {
+                                const pMeta = resolvePaperMeta(entry.paperStyle, entry.weather);
+                                const wMeta = WEATHER_PAPER_META[entry.weather] || WEATHER_PAPER_META.sunny;
+                                const hol = getHolidayInfo(entry.dateKey);
+                                return (
+                                  <button
+                                    key={entry.dateKey}
+                                    type="button"
+                                    onClick={() => goToPage(targetPageIdx)}
+                                    className="w-full text-left px-3 py-2.5 rounded-2xl flex items-center gap-2.5 cursor-pointer transition-all active:scale-[0.99]"
+                                    style={{
+                                      background: '#FFFDF8',
+                                      border: '1px solid #E9DEC9',
+                                    }}
+                                  >
+                                    <span
+                                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-xs"
+                                      style={{
+                                        backgroundImage: `url("${pMeta.paperUrl}")`,
+                                        backgroundSize: 'cover',
+                                        border: `1.5px solid ${pMeta.border}`,
+                                      }}
+                                      title={`${pMeta.label} · ${wMeta.label}`}
+                                    >
+                                      <HandDrawnMoodIcon mood={entry.mood} size={22} />
+                                    </span>
 
-                          <div
-                            className="text-[10.5px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg shrink-0"
-                            style={{
-                              background: '#F5ECDC',
-                              color: '#8B5E34',
-                            }}
-                          >
-                            P.{String(bookPage).padStart(2, '0')}
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span
+                                          className="text-xs font-bold truncate"
+                                          style={{ color: '#3B2D1F' }}
+                                        >
+                                          {entry.title.trim() || `${entry.dateKey.slice(5)} 手绘小记`}
+                                        </span>
+                                        {hol && (
+                                          <span
+                                            className="px-1.5 py-0.5 rounded-full text-[9px] font-bold shrink-0"
+                                            style={{ background: '#FEF3C7', color: '#B45309' }}
+                                          >
+                                            {hol.shortName}
+                                          </span>
+                                        )}
+                                        {entry.images && entry.images.length > 0 && (
+                                          <span
+                                            className="inline-flex items-center gap-0.5 text-[9.5px] shrink-0"
+                                            style={{ color: '#8A6B49' }}
+                                          >
+                                            <ImageIcon size={10} />
+                                            {entry.images.length}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10.5px] truncate mt-0.5 flex items-center gap-1" style={{ color: '#8F7960' }}>
+                                        <span>{entry.dateKey}</span>
+                                        <span>·</span>
+                                        <HandDrawnWeatherIcon weather={entry.weather} size={12} className="shrink-0" />
+                                        <span className="truncate">{entry.content.trim() || '一页安静的记忆'}</span>
+                                      </div>
+                                    </div>
+
+                                    <div
+                                      className="text-[10.5px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg shrink-0"
+                                      style={{
+                                        background: '#F5ECDC',
+                                        color: '#8B5E34',
+                                      }}
+                                    >
+                                      P.{String(bookPage).padStart(2, '0')}
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
                           </div>
-                        </button>
-                      );
-                    })
+                        );
+                      });
+                    })()
                   )}
                 </div>
               </div>
@@ -1072,6 +1330,189 @@ export const DiaryBookModal: React.FC<DiaryBookModalProps> = ({
           </button>
         </div>
       )}
+
+      {/* 新建 / 编排自定义章节弹窗 */}
+      {chapterEditorOpen && (
+        <div
+          className="fixed inset-0 z-[94] flex items-end justify-center p-3"
+          style={{ background: 'rgba(20, 14, 10, 0.56)' }}
+          onClick={() => setChapterEditorOpen(false)}
+        >
+          <div
+            className="w-full max-w-[440px] max-h-[82vh] rounded-[26px] flex flex-col overflow-hidden shadow-2xl"
+            style={{ background: '#FFFDF8', border: '1.5px solid #DFCCA8' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className="px-4 py-3 flex items-center justify-between gap-2 shrink-0"
+              style={{ borderBottom: '1px dashed #DFCCA8' }}
+            >
+              <span className="text-sm font-extrabold" style={{ color: '#4B3219' }}>
+                {editingChapterId ? '编排章节与收入日记' : '新建日记本章节'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setChapterEditorOpen(false)}
+                className="p-1.5 rounded-full cursor-pointer"
+                style={{ background: '#F3EAD8', color: '#6E553A' }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto flex-1">
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold" style={{ color: '#7D5B36' }}>
+                  章节名称
+                </div>
+                <input
+                  value={chapterTitleInput}
+                  onChange={(e) => setChapterTitleInput(e.target.value)}
+                  maxLength={22}
+                  placeholder="例如：第一章 · 春日小确幸 / 日本旅行篇"
+                  className="w-full px-3 py-2 rounded-xl text-xs font-semibold outline-none"
+                  style={{
+                    background: '#FBF5E9',
+                    color: '#3B2D1F',
+                    border: '1px solid #DFCCA8',
+                  }}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold" style={{ color: '#7D5B36' }}>
+                  书签丝带颜色
+                </div>
+                <div className="flex items-center gap-2">
+                  {CHAPTER_COLORS.map((c) => {
+                    const active = chapterColorInput === c;
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setChapterColorInput(c)}
+                        className="w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
+                        style={{
+                          background: c,
+                          boxShadow: active ? '0 0 0 2px #FFFDF8, 0 0 0 4px ' + c : 'none',
+                        }}
+                      >
+                        {active && <Check size={12} color="#FFFFFF" strokeWidth={3} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold" style={{ color: '#7D5B36' }}>
+                    勾选归入本章节的日记（已选 {chapterPickedKeys.length} 篇）
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-0.5">
+                  {chronoEntries.length === 0 ? (
+                    <div className="py-6 text-center text-xs" style={{ color: '#9A8268' }}>
+                      还没有日记，写完后可随时勾选进来
+                    </div>
+                  ) : (
+                    chronoEntries.map((entry) => {
+                      const checked = chapterPickedKeys.includes(entry.dateKey);
+                      const otherChap = chapters.find(
+                        (c) => c.id !== editingChapterId && c.entryDateKeys?.includes(entry.dateKey)
+                      );
+                      return (
+                        <button
+                          key={entry.dateKey}
+                          type="button"
+                          onClick={() => {
+                            hapticLight();
+                            setChapterPickedKeys((prev) =>
+                              prev.includes(entry.dateKey)
+                                ? prev.filter((k) => k !== entry.dateKey)
+                                : [...prev, entry.dateKey]
+                            );
+                          }}
+                          className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer"
+                          style={{
+                            background: checked ? '#FEF3C7' : '#FBF7EF',
+                            border: `1px solid ${checked ? chapterColorInput : '#E9DEC9'}`,
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate" style={{ color: '#3B2D1F' }}>
+                              {entry.title.trim() || `${entry.dateKey} 日记`}
+                            </div>
+                            <div className="text-[10px] truncate" style={{ color: '#8F7960' }}>
+                              {entry.dateKey}
+                              {otherChap ? ` · 原属「${otherChap.title}」` : ''}
+                            </div>
+                          </div>
+                          <span
+                            className="w-5 h-5 rounded-full flex items-center justify-center shrink-0"
+                            style={{
+                              background: checked ? chapterColorInput : '#FFFFFF',
+                              border: `1.5px solid ${checked ? chapterColorInput : '#D5C0A0'}`,
+                            }}
+                          >
+                            {checked && <Check size={11} color="#FFFFFF" strokeWidth={3} />}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div
+              className="px-4 py-3 flex items-center gap-2 shrink-0"
+              style={{ borderTop: '1px solid #E9DEC9' }}
+            >
+              <button
+                type="button"
+                onClick={() => setChapterEditorOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{ background: '#F3EAD8', color: '#7C5A34' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveChapter}
+                className="flex-1 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                style={{ background: '#8B5E34', color: '#FFFDF8' }}
+              >
+                保存章节编排
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SafeDeleteModal
+        open={Boolean(pendingDeleteChapter)}
+        title="确定要解散这个章节吗？"
+        targetSummary={pendingDeleteChapter ? `章节「${pendingDeleteChapter.title}」` : undefined}
+        description="只移除章节分组，你写的每一篇手绘日记都会完整保留。"
+        confirmLabel="解散章节"
+        onCancel={() => setPendingDeleteChapter(null)}
+        onConfirm={() => {
+          if (pendingDeleteChapter) handleDeleteChapterConfirmed(pendingDeleteChapter);
+          setPendingDeleteChapter(null);
+        }}
+      />
+
+      <DiaryPrintOptionsModal
+        open={printModalOpen}
+        defaultScope={printDefaultScope}
+        canChooseScope={Boolean(activeEntry)}
+        singleLabel="仅当前这一页"
+        totalEntriesCount={totalEntries}
+        busy={busyAction === 'print' || busyAction === 'printAll'}
+        onClose={() => setPrintModalOpen(false)}
+        onConfirm={handleConfirmPrint}
+      />
 
       <SafeDeleteModal
         open={confirmDelete && Boolean(activeEntry)}

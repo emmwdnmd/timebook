@@ -428,8 +428,8 @@ export const CalendarDayDiaryPanel: React.FC<CalendarDayDiaryPanelProps> = ({
               {dayTransactions.length > 0 && (
                 <span>
                   · 当日
-                  {dayExpenseSum > 0 ? ` 支-${currencySymbol}${dayExpenseSum.toFixed(0)}` : ''}
-                  {dayIncomeSum > 0 ? ` 收+${currencySymbol}${dayIncomeSum.toFixed(0)}` : ''}
+                  {dayExpenseSum > 0 ? ` 支-${currencySymbol}${dayExpenseSum.toFixed(2)}` : ''}
+                  {dayIncomeSum > 0 ? ` 收+${currencySymbol}${dayIncomeSum.toFixed(2)}` : ''}
                 </span>
               )}
             </div>

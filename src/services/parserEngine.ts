@@ -1,6 +1,7 @@
 import {
   Account,
   Category,
+  CurrencyCode,
   MerchantMapping,
   ParseRule,
   RawCapturedEvent,
@@ -12,6 +13,7 @@ import {
 export interface ParsedCandidate {
   type: TransactionType;
   amount: number;
+  currency?: CurrencyCode;
   merchant: string;
   categoryId: string;
   accountId: string;
@@ -338,6 +340,7 @@ export function mergeTransactionsWithDedup(
       id: `tx_${cand.timestamp}_${Math.random().toString(36).slice(2, 8)}`,
       type: cand.type,
       amount: cand.amount,
+      currency: cand.currency,
       categoryId: cand.categoryId,
       accountId: cand.accountId,
       merchant: cand.merchant,

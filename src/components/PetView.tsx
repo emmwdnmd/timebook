@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -92,7 +92,7 @@ function resolveRoomGradient(theme: PetRoomThemeId): string {
   }
 }
 
-export const PetView: React.FC<PetViewProps> = ({
+const PetViewImpl: React.FC<PetViewProps> = ({
   isActive = true,
   pet,
   transactions,
@@ -488,9 +488,9 @@ export const PetView: React.FC<PetViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* 紧凑顶栏：柴犬头像 + 名称等级 + 骨头/时光币 */}
+      {/* 紧凑顶栏：柴犬头像 + 完整萌宠名（绝不挤占截断）+ 骨头/时光币 + 第二行等级与陪伴信息 */}
       <div className="flex items-center justify-between pt-0.5 gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <div
             className="w-10 h-10 rounded-2xl overflow-hidden shrink-0 flex items-center justify-center p-0.5"
             style={{
@@ -504,8 +504,8 @@ export const PetView: React.FC<PetViewProps> = ({
               className="w-full h-full object-contain pointer-events-none"
             />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
               {editingName ? (
                 <div className="flex items-center gap-1.5">
                   <input
@@ -514,7 +514,7 @@ export const PetView: React.FC<PetViewProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleSaveName();
                     }}
-                    className="px-2 py-0.5 rounded-xl text-sm font-bold w-24"
+                    className="px-2 py-0.5 rounded-xl text-sm font-bold w-28"
                     style={{
                       background: 'var(--bg-input)',
                       color: 'var(--text-primary)',
@@ -525,7 +525,7 @@ export const PetView: React.FC<PetViewProps> = ({
                   <button
                     type="button"
                     onClick={handleSaveName}
-                    className="px-2 py-0.5 rounded-xl text-xs font-semibold cursor-pointer"
+                    className="px-2 py-0.5 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
                     style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
                   >
                     保存
@@ -534,7 +534,7 @@ export const PetView: React.FC<PetViewProps> = ({
               ) : (
                 <>
                   <h1
-                    className="text-lg font-bold tracking-tight truncate"
+                    className="text-[17px] font-bold tracking-tight leading-tight break-words"
                     style={{ color: 'var(--text-primary)' }}
                   >
                     {pet.name}
@@ -548,25 +548,27 @@ export const PetView: React.FC<PetViewProps> = ({
                   >
                     <Edit3 size={13} />
                   </button>
-                  <span
-                    className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold whitespace-nowrap shrink-0"
-                    style={{
-                      background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
-                      color: 'var(--neon-primary)',
-                    }}
-                  >
-                    Lv.{vitals.level} · {vitals.stageTitle}
-                  </span>
                 </>
               )}
             </div>
-            <p className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-              {speciesMeta.label} · 相伴 {vitals.companionDays} 天 · 连喂 {pet.streakDays} 天
-            </p>
+            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+              <span
+                className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold whitespace-nowrap shrink-0"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                  color: 'var(--neon-primary)',
+                }}
+              >
+                Lv.{vitals.level} · {vitals.stageTitle}
+              </span>
+              <span className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                相伴 {vitals.companionDays} 天 · 连喂 {pet.streakDays} 天
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 self-start pt-0.5">
           <div
             className="px-2 py-0.5 rounded-full text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
             style={{
@@ -1097,7 +1099,7 @@ export const PetView: React.FC<PetViewProps> = ({
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] tabular-nums shrink-0" style={{ color: 'var(--text-muted)' }}>
-                      {settings.currencySymbol}{wish.savedAmount.toFixed(0)}/{wish.targetAmount.toFixed(0)}
+                      {settings.currencySymbol}{wish.savedAmount.toFixed(2)}/{wish.targetAmount.toFixed(2)}
                     </span>
                     <input
                       type="number"
@@ -1393,3 +1395,8 @@ export const PetView: React.FC<PetViewProps> = ({
     </div>
   );
 };
+
+export const PetView = memo(
+  PetViewImpl,
+  (prev, next) => !prev.isActive && !next.isActive
+);

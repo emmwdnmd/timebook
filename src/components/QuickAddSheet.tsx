@@ -4,11 +4,19 @@ import { openSourceSmsNative } from '../services/nativeBridge';
 import {
   Account,
   Category,
+  CurrencyCode,
   Transaction,
   TransactionType,
 } from '../types/ledger';
+import {
+  formatRateNumber,
+  getCurrencyMeta,
+  getExchangeRate,
+  roundMoney2,
+} from '../services/currencyEngine';
 import { AVAILABLE_ICON_NAMES, IconBadge } from './IconBadge';
 import { SafeDeleteModal } from './SafeDeleteModal';
+import { CurrencyPickerModal, FxLiveStatus } from './CurrencyPickerModal';
 
 interface QuickAddSheetProps {
   open: boolean;
@@ -16,6 +24,10 @@ interface QuickAddSheetProps {
   categories: Category[];
   accounts: Account[];
   currencySymbol: string;
+  primaryCurrency?: CurrencyCode;
+  fxRatesToUsd?: Partial<Record<CurrencyCode, number>>;
+  fxUpdatedAt?: number;
+  fxLiveStatus?: FxLiveStatus;
   onClose: () => void;
   onSave: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>, editingId?: string) => void;
   onDelete?: (id: string) => void;
@@ -79,6 +91,10 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   categories,
   accounts,
   currencySymbol,
+  primaryCurrency = 'CNY',
+  fxRatesToUsd,
+  fxUpdatedAt,
+  fxLiveStatus = 'live',
   onClose,
   onSave,
   onDelete,
@@ -86,6 +102,8 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
   onAddAccount,
 }) => {
   const [type, setType] = useState<TransactionType>('expense');
+  const [currency, setCurrency] = useState<CurrencyCode>(primaryCurrency);
+  const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
   const [amountExpr, setAmountExpr] = useState<string>('');
   const [categoryId, setCategoryId] = useState<string>('');
   const [accountId, setAccountId] = useState<string>('');
@@ -113,7 +131,8 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     if (!open) return;
     if (editingTx) {
       setType(editingTx.type);
-      setAmountExpr(String(editingTx.amount));
+      setCurrency(editingTx.currency || primaryCurrency);
+      setAmountExpr(editingTx.amount.toFixed(2));
       setCategoryId(editingTx.categoryId);
       setAccountId(editingTx.accountId);
       setMerchant(editingTx.merchant);
@@ -121,6 +140,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       setDateTimeStr(toDatetimeLocalValue(editingTx.timestamp));
     } else {
       setType('expense');
+      setCurrency(primaryCurrency);
       setAmountExpr('');
       const cats = categoriesRef.current;
       const accs = accountsRef.current;
@@ -135,6 +155,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setShowNewCat(false);
     setShowNewAcc(false);
     setDeleteConfirmOpen(false);
+    setCurrencyPickerOpen(false);
   }, [open, editingTx]);
 
   if (!open) return null;
@@ -199,6 +220,17 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     setShowNewAcc(false);
   };
 
+  const activeCurrencyMeta = getCurrencyMeta(currency);
+  const primaryCurrencyMeta = getCurrencyMeta(primaryCurrency);
+  const displaySymbol = currency === primaryCurrency ? currencySymbol : activeCurrencyMeta.symbol;
+  const isForeignSelected = currency !== primaryCurrency;
+  const liveRateToPrimary = isForeignSelected
+    ? getExchangeRate(currency, primaryCurrency, fxRatesToUsd)
+    : 1;
+  const liveConvertedAmount = isForeignSelected
+    ? roundMoney2(resolvedAmount * liveRateToPrimary)
+    : resolvedAmount;
+
   const handleSubmit = () => {
     if (resolvedAmount <= 0) return;
     const ts = parseDatetimeLocalSafe(dateTimeStr);
@@ -206,12 +238,14 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
       {
         type,
         amount: resolvedAmount,
+        currency,
         categoryId: activeCat?.id || 'exp_other',
         accountId: activeAcc?.id || 'acc_wechat',
         merchant: merchant.trim() || activeCat?.name || (type === 'expense' ? '日常支出' : '日常收入'),
         note: note.trim(),
         timestamp: ts,
         source: editingTx ? editingTx.source : 'manual',
+        exchangeMeta: editingTx?.exchangeMeta,
         rawText: editingTx?.rawText,
         smsSender: editingTx?.smsSender,
         smsThreadId: editingTx?.smsThreadId,
@@ -275,7 +309,26 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              {/* 主题化国家/货币选择弹窗入口（告别系统白灰原生 select！） */}
+              <button
+                type="button"
+                onClick={() => setCurrencyPickerOpen(true)}
+                className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer active:scale-95"
+                style={{
+                  background: isForeignSelected
+                    ? 'color-mix(in srgb, var(--neon-primary) 16%, var(--bg-input))'
+                    : 'var(--bg-input)',
+                  color: isForeignSelected ? 'var(--neon-primary)' : 'var(--text-primary)',
+                  border: `1px solid ${isForeignSelected ? 'var(--neon-primary)' : 'var(--border-subtle)'}`,
+                }}
+                aria-label="选择国家和货币"
+              >
+                <span>{activeCurrencyMeta.flag}</span>
+                <span>{activeCurrencyMeta.code}</span>
+                <ChevronDown size={12} />
+              </button>
+
               {editingTx && onDelete && (
                 <button
                   type="button"
@@ -340,7 +393,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                   }}
                 >
                   {type === 'expense' ? '-' : '+'}
-                  {currencySymbol}
+                  {displaySymbol}
                 </span>
                 <span
                   className="text-2xl font-extrabold tabular-nums tracking-tight"
@@ -349,12 +402,18 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
                   {amountExpr || '0.00'}
                 </span>
               </div>
-              {/[+-]/.test(amountExpr) && (
+              {/[+-]/.test(amountExpr) ? (
                 <div className="text-[11px] font-semibold tabular-nums" style={{ color: 'var(--neon-primary)' }}>
-                  = {currencySymbol}
+                  = {displaySymbol}
                   {resolvedAmount.toFixed(2)}
                 </div>
-              )}
+              ) : isForeignSelected ? (
+                <div className="text-[9.5px] font-semibold tabular-nums" style={{ color: 'var(--neon-primary)' }}>
+                  {resolvedAmount > 0
+                    ? `实时 ≈ ${primaryCurrencyMeta.symbol}${liveConvertedAmount.toFixed(2)}（1=${formatRateNumber(liveRateToPrimary)}）`
+                    : `独立计入${activeCurrencyMeta.name}舱 · 实时 1=${formatRateNumber(liveRateToPrimary)}${primaryCurrencyMeta.symbol}`}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>
@@ -723,12 +782,25 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
         </div>
       </div>
 
+      <CurrencyPickerModal
+        open={currencyPickerOpen}
+        title="选择记账国家与货币"
+        subtitle="外币流水将自动归入独立外币舱，与本币分开核算"
+        selectedCurrency={currency}
+        primaryCurrency={primaryCurrency}
+        fxRatesToUsd={fxRatesToUsd}
+        fxUpdatedAt={fxUpdatedAt}
+        fxLiveStatus={fxLiveStatus}
+        onSelect={(code) => setCurrency(code)}
+        onClose={() => setCurrencyPickerOpen(false)}
+      />
+
       <SafeDeleteModal
         open={deleteConfirmOpen && Boolean(editingTx)}
         title="确定要删除这笔账单吗？"
         targetSummary={
           editingTx
-            ? `${editingTx.merchant} · ${editingTx.type === 'expense' ? '-' : '+'}${currencySymbol}${editingTx.amount.toFixed(2)}`
+            ? `${editingTx.merchant} · ${editingTx.type === 'expense' ? '-' : '+'}${displaySymbol}${editingTx.amount.toFixed(2)}`
             : undefined
         }
         description="删除后该笔交易将从收支流水与曲线统计中永久移除，请冷静确认。"

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -20,6 +20,7 @@ import {
   AppSettings,
   Category,
   DailyReviewNote,
+  DiaryChapter,
   DiaryEntry,
   DiaryFontId,
   SavedAiReview,
@@ -64,6 +65,7 @@ interface ReviewViewProps {
   onUpdateDiaryFont?: (fontId: DiaryFontId) => void;
   onAddCustomDiaryTag?: (tag: string) => void;
   onRemoveCustomDiaryTag?: (tag: string) => void;
+  onUpdateDiaryChapters?: (chapters: DiaryChapter[]) => void;
   onSubModeChange?: (mode: ReviewSubMode) => void;
   onAddSchedule: (item: Omit<ScheduleItem, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onToggleSchedule: (id: string) => void;
@@ -75,7 +77,7 @@ interface ReviewViewProps {
   onNotify: (msg: string) => void;
 }
 
-export const ReviewView: React.FC<ReviewViewProps> = ({
+const ReviewViewImpl: React.FC<ReviewViewProps> = ({
   isActive = true,
   transactions,
   categories,
@@ -97,6 +99,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
   onUpdateDiaryFont,
   onAddCustomDiaryTag,
   onRemoveCustomDiaryTag,
+  onUpdateDiaryChapters,
   onSubModeChange,
   onAddSchedule,
   onToggleSchedule,
@@ -230,7 +233,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     setSubMode('ai');
   };
 
-  const modeIndex = subMode === 'overview' ? 0 : subMode === 'ai' ? 1 : 2;
+  const modeIndex = subMode === 'overview' ? 0 : subMode === 'diary' ? 1 : 2;
 
   return (
     <div className="space-y-3">
@@ -265,8 +268,8 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
             {(
               [
                 { id: 'overview', label: '日历', icon: CalendarDays },
-                { id: 'ai', label: 'AI复盘', icon: Bot },
                 { id: 'diary', label: '日记', icon: BookOpen },
+                { id: 'ai', label: 'AI复盘', icon: Bot },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -777,7 +780,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   style={{ color: 'var(--neon-expense)' }}
                 >
                   -{settings.currencySymbol}
-                  {report.expenseTotal.toFixed(1)}
+                  {report.expenseTotal.toFixed(2)}
                 </div>
               </div>
               <div
@@ -795,7 +798,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                   style={{ color: 'var(--neon-income)' }}
                 >
                   +{settings.currencySymbol}
-                  {report.incomeTotal.toFixed(1)}
+                  {report.incomeTotal.toFixed(2)}
                 </div>
               </div>
               <div className="text-center px-1">
@@ -810,7 +813,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
                 >
                   {report.netTotal >= 0 ? '+' : ''}
                   {settings.currencySymbol}
-                  {report.netTotal.toFixed(1)}
+                  {report.netTotal.toFixed(2)}
                 </div>
               </div>
             </div>
@@ -1076,6 +1079,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           dailyBudget={settings.dailyBudget}
           defaultFontStyle={settings.diaryFontId}
           customDiaryTags={settings.customDiaryTags}
+          diaryChapters={settings.diaryChapters}
           resetSignal={resetSignal}
           onSelectDate={handleSelectDateSync}
           onSaveDiaryEntry={onSaveDiaryEntry}
@@ -1083,6 +1087,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
           onChangeDefaultFont={onUpdateDiaryFont}
           onAddCustomTag={onAddCustomDiaryTag}
           onRemoveCustomTag={onRemoveCustomDiaryTag}
+          onUpdateChapters={onUpdateDiaryChapters}
           onNotify={onNotify}
         />
       )}
@@ -1102,3 +1107,11 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
     </div>
   );
 };
+
+export const ReviewView = memo(
+  ReviewViewImpl,
+  (prev, next) =>
+    !prev.isActive &&
+    !next.isActive &&
+    prev.initialSubNonce === next.initialSubNonce
+);

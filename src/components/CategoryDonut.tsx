@@ -20,10 +20,10 @@ interface CategoryDonutProps {
 }
 
 /**
- * 高级极简分段动态圆环图：
- * - 纤薄齐平切口（butt）+ 干净 2.6px 分段间隙，彻底告别香肠重叠；
- * - 切换支出/收入或周期时，各分段圆弧平滑生长展开 + 轻微柔旋入场；
- * - 点击任意扇区或圆心支持双向高亮联动，圆心数字轻弹切换。
+ * 动态折扇展开分类占比环形图：
+ * - 阶段 1：整个圆盘先从中心弹性「砰！」地跃出打开（donut-pop-open）；
+ * - 阶段 2：用 rAF 驱动真实角度插值（约 960ms 慢柔缓出），全部扇区从 12 点钟方向
+ *   首尾相随、如彩色折扇般优雅顺时针一圈展开！
  */
 export const CategoryDonut: React.FC<CategoryDonutProps> = ({
   slices,
@@ -34,26 +34,40 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
   activeId = null,
   onSelectSlice,
 }) => {
-  const size = 144;
-  const strokeWidth = 10;
-  const activeStrokeWidth = 13.5;
+  const size = 148;
+  const strokeWidth = 11.5;
+  const activeStrokeWidth = 15;
   const radius = (size - activeStrokeWidth - 6) / 2;
   const circumference = 2 * Math.PI * radius;
   const gapPx = slices.length > 1 ? 2.6 : 0;
 
-  // 每次切换类型/周期时由 0 → 目标弧长丝滑展开（两帧 rAF 触发 CSS 过渡，零重排零卡顿）
-  const [grown, setGrown] = useState(true);
+  // 真实折扇展开进度 0 → 1（960ms 柔和缓出，肉眼清晰欣赏每一片扇叶顺时针铺开）
+  const [fanProgress, setFanProgress] = useState(0);
+
   useEffect(() => {
-    setGrown(false);
-    let raf2 = 0;
-    const raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        setGrown(true);
-      });
-    });
+    setFanProgress(0);
+    let rafId = 0;
+    const delayMs = 110; // 给圆盘「砰！」弹起留出 110ms 节奏感，紧接着折扇展开
+    const durationMs = 960;
+    const startAt = performance.now() + delayMs;
+
+    const tick = (now: number) => {
+      if (now < startAt) {
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      const raw = Math.min(1, (now - startAt) / durationMs);
+      // easeOutQuart：起手干脆流畅，收尾缓慢优雅如折扇定格
+      const eased = 1 - Math.pow(1 - raw, 4);
+      setFanProgress(eased);
+      if (raw < 1) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
     return () => {
-      window.cancelAnimationFrame(raf1);
-      if (raf2) window.cancelAnimationFrame(raf2);
+      if (rafId) window.cancelAnimationFrame(rafId);
     };
   }, [animKey]);
 
@@ -62,15 +76,15 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
 
   return (
     <div
-      className="relative flex items-center justify-center shrink-0"
+      key={`wrap_${animKey}`}
+      className="relative flex items-center justify-center shrink-0 motion-donut-pop"
       style={{ width: size, height: size }}
     >
       <svg
-        key={animKey}
         width={size}
         height={size}
         viewBox={`0 0 ${size} ${size}`}
-        className="-rotate-90 motion-donut-spin"
+        className="-rotate-90"
       >
         {/* 外层极轻盈底轨 */}
         <circle
@@ -86,7 +100,7 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
         <circle
           cx={size / 2}
           cy={size / 2}
-          r={radius - 11}
+          r={radius - 12}
           fill="none"
           stroke="var(--border-subtle)"
           strokeWidth="1"
@@ -95,11 +109,14 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
 
         {slices.map((s) => {
           const frac = total > 0 ? s.amount / total : 0;
-          const rawLen = frac * circumference;
-          const targetLen = Math.max(rawLen > 0 ? 1.8 : 0, rawLen - gapPx);
-          const dashLen = grown ? targetLen : 0.01;
-          const dashOffset = -(cumulative * circumference + gapPx / 2);
+          // 核心折扇算法：起始偏移和每片弧长同步乘以 fanProgress，所有颜色扇叶从 12 点处叠合态一同顺时针舒展！
+          const startPos = cumulative * circumference * fanProgress;
+          const rawLen = frac * circumference * fanProgress;
+          const scaledGap = gapPx * Math.min(1, fanProgress * 1.4);
+          const dashLen = rawLen > 0.2 ? Math.max(1.2, rawLen - scaledGap) : 0;
+          const dashOffset = -(startPos + scaledGap / 2);
           cumulative += frac;
+
           const isSelected = activeId === s.id;
           const dimmed = Boolean(activeId && !isSelected);
 
@@ -115,11 +132,10 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
               strokeDasharray={`${dashLen.toFixed(2)} ${circumference.toFixed(2)}`}
               strokeDashoffset={dashOffset.toFixed(2)}
               strokeLinecap="butt"
-              opacity={dimmed ? 0.32 : 0.94}
+              opacity={dimmed ? 0.30 : 0.95}
               style={{
                 cursor: onSelectSlice ? 'pointer' : 'default',
-                transition:
-                  'stroke-dasharray 0.42s cubic-bezier(0.22, 1, 0.36, 1), stroke-dashoffset 0.38s cubic-bezier(0.22, 1, 0.36, 1), stroke-width 0.18s ease, opacity 0.18s ease',
+                transition: 'stroke-width 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease',
               }}
               onClick={() => {
                 if (!onSelectSlice) return;
@@ -131,7 +147,7 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
         })}
       </svg>
 
-      {/* 圆心指标：点击扇区或切换支出/收入时轻弹切换 */}
+      {/* 圆心指标：随圆盘砰开轻弹显示 */}
       <button
         type="button"
         onClick={() => {
@@ -154,13 +170,11 @@ export const CategoryDonut: React.FC<CategoryDonutProps> = ({
             {activeSlice ? activeSlice.name : centerLabel}
           </span>
           <span
-            className="text-sm font-bold tabular-nums mt-0.5 truncate max-w-[92px]"
+            className="text-xs font-bold tabular-nums mt-0.5 truncate max-w-[96px]"
             style={{ color: 'var(--text-primary)' }}
           >
             {currencySymbol}
-            {(activeSlice ? activeSlice.amount : total).toFixed(
-              (activeSlice ? activeSlice.amount : total) >= 1000 ? 0 : 1
-            )}
+            {(activeSlice ? activeSlice.amount : total).toFixed(2)}
           </span>
           {activeSlice && (
             <span

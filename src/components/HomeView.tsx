@@ -1,6 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CalendarClock,
   CalendarDays,
+  Check,
+  CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -8,21 +12,27 @@ import {
   MessageSquareText,
   MoreHorizontal,
   PartyPopper,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Users,
   Wifi,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   Account,
   AppSettings,
   Category,
+  CurrencyCode,
   DailyReviewNote,
   LedgerBook,
   NativePermissionStatus,
+  RecurringRule,
   SavedAiReview,
   ScheduleItem,
   Transaction,
@@ -30,9 +40,19 @@ import {
 } from '../types/ledger';
 import { formatDateKey, getMonthKey } from '../services/reviewEngine';
 import { getHolidayInfo } from '../data/holidays';
+import {
+  ForeignCurrencyBucket,
+  getCurrencyMeta,
+  resolveTxCurrency,
+} from '../services/currencyEngine';
+import { getRecurringItemsForDate } from '../services/recurringEngine';
 import { IconBadge } from './IconBadge';
 import { DatePickerModal } from './DatePickerModal';
+import { CurrencyVaultCard } from './CurrencyVaultCard';
+import { FxLiveStatus } from './CurrencyPickerModal';
+import { SafeDeleteModal } from './SafeDeleteModal';
 import { openSourceSmsNative } from '../services/nativeBridge';
+import { hapticLight } from '../services/haptics';
 
 interface HomeViewProps {
   isActive?: boolean;
@@ -44,6 +64,7 @@ interface HomeViewProps {
   aiReviews: Record<string, SavedAiReview>;
   dailyNotes?: Record<string, DailyReviewNote>;
   schedules?: ScheduleItem[];
+  recurringRules?: RecurringRule[];
   settings: AppSettings;
   permStatus: NativePermissionStatus;
   syncing: boolean;
@@ -51,9 +72,25 @@ interface HomeViewProps {
   onSyncPendingEvents: () => void;
   onImportCsvFile: (file: File) => void;
   onEditTransaction: (tx: Transaction) => void;
+  onBatchDeleteTransactions?: (ids: string[]) => void;
   onOpenAutoSettings: () => void;
   onOpenBookModal: () => void;
   onOpenGuide?: () => void;
+  hasDemoBackup?: boolean;
+  onRestoreDemoBackup?: () => void;
+  foreignBuckets?: ForeignCurrencyBucket[];
+  fxLiveStatus?: FxLiveStatus;
+  onSettleForeignToPrimary?: (params: {
+    fromCurrency: CurrencyCode;
+    fromAmount: number;
+    rate: number;
+    targetAccountId: string;
+    note?: string;
+  }) => void;
+  recurringCount?: number;
+  onOpenRecurringModal?: () => void;
+  onTriggerRecurringNow?: (rule: RecurringRule) => void;
+  onOpenExportModal?: () => void;
 }
 
 const SOURCE_LABELS: Record<TransactionSource, { text: string; color: string }> = {
@@ -64,10 +101,12 @@ const SOURCE_LABELS: Record<TransactionSource, { text: string; color: string }> 
   csv_import: { text: '账单导入', color: '#F59E0B' },
   shortcut: { text: '快捷指令', color: '#10B981' },
   lan_sync: { text: '家庭同步', color: '#6366F1' },
+  recurring: { text: '定期账单', color: '#EA580C' },
+  fx_exchange: { text: '结汇入账', color: '#2563EB' },
   manual: { text: '手记', color: '#94A3B8' },
 };
 
-export const HomeView: React.FC<HomeViewProps> = ({
+const HomeViewImpl: React.FC<HomeViewProps> = ({
   isActive = true,
   todayDateKey,
   transactions,
@@ -77,6 +116,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   aiReviews,
   dailyNotes,
   schedules,
+  recurringRules = [],
   settings,
   permStatus,
   syncing,
@@ -84,10 +124,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSyncPendingEvents,
   onImportCsvFile,
   onEditTransaction,
+  onBatchDeleteTransactions,
   onOpenAutoSettings,
   onOpenBookModal,
   onOpenGuide,
+  hasDemoBackup = false,
+  onRestoreDemoBackup,
+  foreignBuckets = [],
+  fxLiveStatus = 'live',
+  onSettleForeignToPrimary,
+  recurringCount = 0,
+  onOpenRecurringModal,
+  onTriggerRecurringNow,
+  onOpenExportModal,
 }) => {
+  const primaryCurrency: CurrencyCode = settings.primaryCurrency || 'CNY';
   const todayKey = todayDateKey || formatDateKey(Date.now());
   const prevTodayKeyRef = useRef(todayKey);
   const [monthOffset, setMonthOffset] = useState(0);
@@ -107,16 +158,35 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [searchText, setSearchText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedTxIds, setSelectedTxIds] = useState<string[]>([]);
+  const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 切走再返回「流水」栏时，自动收起展开的搜索栏、快捷工具栏等面板，保持初始清爽态
+  // 切走再返回「流水」栏时，自动收起展开的搜索栏、快捷工具栏与批量多选态，保持初始清爽态
   useEffect(() => {
     if (!isActive) {
       setSearchOpen(false);
       setToolsOpen(false);
       setCalendarOpen(false);
+      setBatchMode(false);
+      setSelectedTxIds([]);
+      setBatchDeleteModalOpen(false);
     }
   }, [isActive]);
+
+  // O(1) 哈希表加速海量流水渲染，消除列表内 O(N*M) 线性查找
+  const categoryMap = useMemo(() => {
+    const m = new Map<string, Category>();
+    categories.forEach((c) => m.set(c.id, c));
+    return m;
+  }, [categories]);
+
+  const accountMap = useMemo(() => {
+    const m = new Map<string, Account>();
+    accounts.forEach((a) => m.set(a.id, a));
+    return m;
+  }, [accounts]);
 
   const currentMonthDate = useMemo(() => {
     const now = new Date();
@@ -133,17 +203,32 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return transactions.filter((tx) => getMonthKey(tx.timestamp) === activeMonthKey);
   }, [transactions, selectedDayKey, activeMonthKey]);
 
+  // 今日（或选定查看日）命中的定时账单：当日没有定时账单时严格为空数组、零显示！
+  const recurringFocusDateKey = selectedDayKey || todayKey;
+  const dayRecurringItems = useMemo(
+    () =>
+      getRecurringItemsForDate({
+        rules: recurringRules,
+        transactions,
+        bookId: activeBook.id,
+        dateKey: recurringFocusDateKey,
+      }),
+    [recurringRules, transactions, activeBook.id, recurringFocusDateKey]
+  );
+
   const summary = useMemo(() => {
     let expense = 0;
     let income = 0;
+    // 主货币与外币分开算：主卡只汇总本国主货币交易，避免美元/日元等直接混加失真
     scopedTransactions.forEach((t) => {
+      if (resolveTxCurrency(t, primaryCurrency) !== primaryCurrency) return;
       if (t.type === 'expense') expense += t.amount;
       else income += t.amount;
     });
-    // 计算当前账本从始至今加加减减后的「目前总剩余（总收入 - 总支出 + 各账户初始余额）」
     let allTimeIncome = 0;
     let allTimeExpense = 0;
     transactions.forEach((t) => {
+      if (resolveTxCurrency(t, primaryCurrency) !== primaryCurrency) return;
       if (t.type === 'expense') allTimeExpense += t.amount;
       else allTimeIncome += t.amount;
     });
@@ -162,7 +247,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       budgetPercent,
       overBudget: budgetTarget > 0 && expense > budgetTarget,
     };
-  }, [scopedTransactions, transactions, accounts, selectedDayKey, settings.dailyBudget, settings.monthlyBudget]);
+  }, [scopedTransactions, transactions, accounts, selectedDayKey, settings.dailyBudget, settings.monthlyBudget, primaryCurrency]);
 
   const filteredList = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
@@ -171,14 +256,76 @@ export const HomeView: React.FC<HomeViewProps> = ({
       if (filterType === 'income' && t.type !== 'income') return false;
       if (filterType === 'auto' && t.source === 'manual') return false;
       if (kw) {
-        const catName = categories.find((c) => c.id === t.categoryId)?.name || '';
-        const accName = accounts.find((a) => a.id === t.accountId)?.name || '';
+        const catName = categoryMap.get(t.categoryId)?.name || '';
+        const accName = accountMap.get(t.accountId)?.name || '';
         const hay = `${t.merchant} ${t.note} ${catName} ${accName}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
     });
-  }, [scopedTransactions, filterType, searchText, categories, accounts]);
+  }, [scopedTransactions, filterType, searchText, categoryMap, accountMap]);
+
+  const filteredIdSet = useMemo(() => new Set(filteredList.map((t) => t.id)), [filteredList]);
+  const selectedSet = useMemo(
+    () => new Set(selectedTxIds.filter((id) => filteredIdSet.has(id))),
+    [selectedTxIds, filteredIdSet]
+  );
+
+  // 若筛选切换后没有剩余流水，退出批量选择
+  useEffect(() => {
+    if (batchMode && filteredList.length === 0) {
+      setBatchMode(false);
+      setSelectedTxIds([]);
+    }
+  }, [batchMode, filteredList.length]);
+
+  const toggleSelectTx = (id: string) => {
+    hapticLight();
+    setSelectedTxIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectGroup = (items: Transaction[]) => {
+    hapticLight();
+    const ids = items.map((i) => i.id);
+    const allPicked = ids.every((id) => selectedSet.has(id));
+    setSelectedTxIds((prev) => {
+      if (allPicked) return prev.filter((id) => !ids.includes(id));
+      const merged = new Set([...prev, ...ids]);
+      return Array.from(merged);
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    hapticLight();
+    if (selectedSet.size === filteredList.length) {
+      setSelectedTxIds([]);
+    } else {
+      setSelectedTxIds(filteredList.map((t) => t.id));
+    }
+  };
+
+  const selectedBatchSummary = useMemo(() => {
+    if (selectedSet.size === 0) return '';
+    let primaryExp = 0;
+    let primaryInc = 0;
+    let foreignCnt = 0;
+    filteredList.forEach((tx) => {
+      if (!selectedSet.has(tx.id)) return;
+      if (resolveTxCurrency(tx, primaryCurrency) !== primaryCurrency) {
+        foreignCnt += 1;
+        return;
+      }
+      if (tx.type === 'expense') primaryExp += tx.amount;
+      else primaryInc += tx.amount;
+    });
+    const parts: string[] = [`已选 ${selectedSet.size} 笔账单`];
+    if (primaryExp > 0) parts.push(`支出 ${settings.currencySymbol}${primaryExp.toFixed(2)}`);
+    if (primaryInc > 0) parts.push(`收入 ${settings.currencySymbol}${primaryInc.toFixed(2)}`);
+    if (foreignCnt > 0) parts.push(`含 ${foreignCnt} 笔外币`);
+    return parts.join(' · ');
+  }, [selectedSet, filteredList, primaryCurrency, settings.currencySymbol]);
 
   const groupedByDate = useMemo(() => {
     const map = new Map<string, Transaction[]>();
@@ -315,6 +462,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </div>
 
+      {/* 体验模式保护微条：随时一键撤销演示数据、无损回到原账单与原日记 */}
+      {hasDemoBackup && onRestoreDemoBackup && (
+        <div
+          className="px-3 py-2 rounded-2xl flex items-center justify-between gap-2 text-[11px] motion-expand"
+          style={{
+            background: 'color-mix(in srgb, var(--neon-income) 11%, var(--bg-card))',
+            border: '1px solid color-mix(in srgb, var(--neon-income) 40%, transparent)',
+          }}
+        >
+          <span className="truncate font-semibold" style={{ color: 'var(--neon-income)' }}>
+            正在体验演示账单与图文日记（原数据已安全备份）
+          </span>
+          <button
+            type="button"
+            onClick={onRestoreDemoBackup}
+            className="px-2.5 py-1 rounded-xl text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
+            style={{
+              background: 'var(--neon-income)',
+              color: '#FFFFFF',
+            }}
+          >
+            <RotateCcw size={11} />
+            <span>恢复原数据</span>
+          </button>
+        </div>
+      )}
+
       {/* 仅当查看整月或选定历史单日时才展示的月份/日期微条（平时零占位！） */}
       {(!selectedDayKey || selectedDayKey !== todayKey) && (
         <div className="motion-expand flex items-center justify-between px-1">
@@ -411,9 +585,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   color: summary.net >= 0 ? 'var(--neon-income)' : 'var(--neon-expense)',
                 }}
               >
-                {summary.net >= 0 ? '+' : ''}
+                {summary.net >= 0 ? '+' : '-'}
                 {settings.currencySymbol}
-                {summary.net.toFixed(2)}
+                {Math.abs(summary.net).toFixed(2)}
               </div>
             </div>
             <div
@@ -426,9 +600,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
             >
               <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>总剩余</span>
               <span>
-                {summary.totalRemaining >= 0 ? '+' : ''}
+                {summary.totalRemaining >= 0 ? '+' : '-'}
                 {settings.currencySymbol}
-                {summary.totalRemaining.toFixed(2)}
+                {Math.abs(summary.totalRemaining).toFixed(2)}
               </span>
             </div>
           </div>
@@ -451,7 +625,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <div className="flex items-center justify-between text-[11px]">
               <span style={{ color: 'var(--text-muted)' }}>
                 {selectedDayKey ? '日预算' : '月预算'} {settings.currencySymbol}
-                {summary.budgetTarget}
+                {summary.budgetTarget.toFixed(2)}
               </span>
               <span
                 className="tabular-nums font-medium"
@@ -479,6 +653,234 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 2.5 今日定时账单（仅当日有定时账单时显示，没有则完全隐藏零占位！） */}
+      {dayRecurringItems.length > 0 && (
+        <div className="neon-card p-3 space-y-2 motion-expand">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div
+                className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                  color: 'var(--neon-primary)',
+                }}
+              >
+                <CalendarClock size={13} />
+              </div>
+              <span className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                {recurringFocusDateKey === todayKey
+                  ? `今日定时账单（${dayRecurringItems.length} 笔）`
+                  : `${recurringFocusDateKey} 定时账单（${dayRecurringItems.length} 笔）`}
+              </span>
+            </div>
+            {onOpenRecurringModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  hapticLight();
+                  onOpenRecurringModal();
+                }}
+                className="px-2 py-1 rounded-xl text-[10.5px] font-bold inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+                style={{
+                  background: 'var(--bg-input)',
+                  color: 'var(--neon-primary)',
+                }}
+              >
+                <Plus size={11} />
+                <span>管理</span>
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            {dayRecurringItems.map((item) => {
+              const curMeta = getCurrencyMeta(item.currency || primaryCurrency);
+              const sym =
+                (item.currency || primaryCurrency) === primaryCurrency
+                  ? settings.currencySymbol
+                  : curMeta.symbol;
+              return (
+                <div
+                  key={item.id}
+                  className="px-2.5 py-2 rounded-xl flex items-center justify-between gap-2"
+                  style={{
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {item.name}
+                      </span>
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[9px] font-bold inline-flex items-center gap-0.5 shrink-0"
+                        style={{
+                          background: item.posted
+                            ? 'color-mix(in srgb, var(--neon-income) 15%, transparent)'
+                            : 'color-mix(in srgb, var(--neon-warn) 16%, transparent)',
+                          color: item.posted ? 'var(--neon-income)' : 'var(--neon-warn)',
+                        }}
+                      >
+                        {item.posted && <CheckCircle2 size={9} />}
+                        {item.posted ? '已入账' : '待执行'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      {item.cycleLabel} · {accountMap.get(item.accountId)?.name || '默认账户'}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!item.posted && item.rule && onTriggerRecurringNow && (
+                      <button
+                        type="button"
+                        onClick={() => onTriggerRecurringNow(item.rule!)}
+                        className="px-2 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                        style={{
+                          background: 'var(--neon-primary)',
+                          color: 'var(--on-neon-primary)',
+                        }}
+                      >
+                        <Zap size={10} />
+                        记一笔
+                      </button>
+                    )}
+                    <span
+                      className="text-xs font-extrabold tabular-nums"
+                      style={{
+                        color:
+                          item.type === 'income' ? 'var(--neon-income)' : 'var(--neon-expense)',
+                      }}
+                    >
+                      {item.type === 'income' ? '+' : '-'}
+                      {sym}
+                      {item.amount.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 2.8 流水快捷操作栏：直接添加定时账单 + 批量删除账单 + 多格式导入导出 */}
+      <div className="grid grid-cols-3 gap-1.5">
+        {onOpenRecurringModal && (
+          <button
+            type="button"
+            onClick={() => {
+              hapticLight();
+              onOpenRecurringModal();
+            }}
+            className="px-2.5 py-2 rounded-2xl text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95"
+            style={{
+              background: 'var(--bg-card)',
+              color: 'var(--neon-primary)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <CalendarClock size={13} className="shrink-0" />
+            <span className="truncate">
+              定时账单{recurringCount > 0 ? `(${recurringCount})` : ''}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={filteredList.length === 0 && !batchMode}
+          onClick={() => {
+            hapticLight();
+            if (batchMode) {
+              setBatchMode(false);
+              setSelectedTxIds([]);
+            } else {
+              setBatchMode(true);
+              setSelectedTxIds([]);
+            }
+          }}
+          className="px-2.5 py-2 rounded-2xl text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95 disabled:opacity-45"
+          style={{
+            background: batchMode
+              ? 'color-mix(in srgb, var(--neon-expense) 14%, var(--bg-card))'
+              : 'var(--bg-card)',
+            color: batchMode ? 'var(--neon-expense)' : 'var(--text-primary)',
+            border: `1px solid ${batchMode ? 'var(--neon-expense)' : 'var(--border-subtle)'}`,
+          }}
+        >
+          <CheckSquare size={13} className="shrink-0" />
+          <span className="truncate">{batchMode ? '退出多选' : '批量删除'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            hapticLight();
+            if (onOpenExportModal) onOpenExportModal();
+            else csvInputRef.current?.click();
+          }}
+          className="px-2.5 py-2 rounded-2xl text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95"
+          style={{
+            background: 'var(--bg-card)',
+            color: 'var(--text-secondary)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          <FileUp size={13} className="shrink-0" />
+          <span className="truncate">导入导出</span>
+        </button>
+      </div>
+
+      {/* 批量删除浮动操作条（仅在多选模式展开） */}
+      {batchMode && (
+        <div
+          className="motion-expand px-3 py-2.5 rounded-2xl flex items-center justify-between gap-2"
+          style={{
+            background: 'color-mix(in srgb, var(--neon-expense) 10%, var(--bg-card))',
+            border: '1.5px solid color-mix(in srgb, var(--neon-expense) 42%, transparent)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={toggleSelectAllFiltered}
+              className="px-2.5 py-1 rounded-xl text-[11px] font-bold cursor-pointer whitespace-nowrap"
+              style={{
+                background: 'var(--bg-card-solid)',
+                color: 'var(--neon-primary)',
+                border: '1px solid var(--border-strong)',
+              }}
+            >
+              {selectedSet.size === filteredList.length && filteredList.length > 0
+                ? '取消全选'
+                : '全选当前'}
+            </button>
+            <span className="text-[11px] font-semibold truncate tabular-nums" style={{ color: 'var(--text-primary)' }}>
+              已选 {selectedSet.size}/{filteredList.length} 笔
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={selectedSet.size === 0 || !onBatchDeleteTransactions}
+            onClick={() => {
+              hapticLight();
+              setBatchDeleteModalOpen(true);
+            }}
+            className="px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-40"
+            style={{
+              background: 'var(--neon-expense)',
+              color: '#FFFFFF',
+            }}
+          >
+            <Trash2 size={12} />
+            <span>删除所选({selectedSet.size})</span>
+          </button>
+        </div>
+      )}
 
       {/* 3. 单行合并工具条：筛选 + 搜索/同步/更多工具按需展开（告别首页堆满卡片！） */}
       <div className="space-y-2">
@@ -623,7 +1025,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => csvInputRef.current?.click()}
+                onClick={() => {
+                  setToolsOpen(false);
+                  if (onOpenExportModal) onOpenExportModal();
+                  else csvInputRef.current?.click();
+                }}
                 className="px-2.5 py-2 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 style={{
                   background: 'var(--bg-input)',
@@ -632,34 +1038,54 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 }}
               >
                 <FileUp size={13} />
-                导入账单
+                导入/导出
               </button>
             </div>
 
-            {onOpenGuide && (
-              <button
-                type="button"
-                onClick={() => {
-                  setToolsOpen(false);
-                  onOpenGuide();
-                }}
-                className="w-full py-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                style={{
-                  background: 'var(--bg-input)',
-                  color: 'var(--neon-primary)',
-                }}
-              >
-                <Sparkles size={12} />
-                <span>查看新手功能指南</span>
-              </button>
-            )}
+            <div className="grid grid-cols-2 gap-2">
+              {onOpenRecurringModal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenRecurringModal();
+                  }}
+                  className="py-1.5 px-2.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                  style={{
+                    background: 'var(--bg-input)',
+                    color: 'var(--neon-primary)',
+                  }}
+                >
+                  <CalendarClock size={12} />
+                  <span>定期账单{recurringCount > 0 ? ` (${recurringCount})` : ''}</span>
+                </button>
+              )}
+
+              {onOpenGuide && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenGuide();
+                  }}
+                  className="py-1.5 px-2.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                  style={{
+                    background: 'var(--bg-input)',
+                    color: 'var(--neon-primary)',
+                  }}
+                >
+                  <Sparkles size={12} />
+                  <span>详细互动指南</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
         <input
           ref={csvInputRef}
           type="file"
-          accept=".csv,text/csv"
+          accept=".csv,.xlsx,.tsv,.json,.txt"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -668,6 +1094,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
           }}
         />
       </div>
+
+      {/* 外币独立资产舱（仅当存在外币流水时自动出现，国际汇率实时自动显示，支持一键结汇转入本币账户） */}
+      {foreignBuckets.length > 0 && onSettleForeignToPrimary && (
+        <CurrencyVaultCard
+          primaryCurrency={primaryCurrency}
+          foreignBuckets={foreignBuckets}
+          accounts={accounts}
+          fxUpdatedAt={settings.fxUpdatedAt}
+          fxLiveStatus={fxLiveStatus}
+          onSettleToPrimary={onSettleForeignToPrimary}
+        />
+      )}
 
       {/* 按天分组的收支流水 */}
       {groupedByDate.length === 0 ? (
@@ -683,10 +1121,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div key={`list_${selectedDayKey || activeMonthKey}_${filterType}`} className="motion-panel space-y-3">
           {groupedByDate.map(([dateKey, items], groupIdx) => {
             const dayExp = items
-              .filter((i) => i.type === 'expense')
+              .filter((i) => i.type === 'expense' && resolveTxCurrency(i, primaryCurrency) === primaryCurrency)
               .reduce((s, i) => s + i.amount, 0);
             const dayInc = items
-              .filter((i) => i.type === 'income')
+              .filter((i) => i.type === 'income' && resolveTxCurrency(i, primaryCurrency) === primaryCurrency)
               .reduce((s, i) => s + i.amount, 0);
             const isToday = dateKey === todayKey;
             const dayHoliday = getHolidayInfo(dateKey);
@@ -695,7 +1133,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <div
                 key={dateKey}
                 className="neon-card overflow-hidden motion-stagger-item"
-                style={{ animationDelay: `${Math.min(groupIdx, 4) * 26}ms` }}
+                style={{
+                  animationDelay: `${Math.min(groupIdx, 4) * 26}ms`,
+                  contain: 'layout style',
+                }}
               >
                 <div
                   className="px-4 py-2.5 flex items-center justify-between text-[11px]"
@@ -720,44 +1161,92 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       </span>
                     )}
                   </span>
-                  <div className="flex items-center gap-3 tabular-nums">
-                    {dayInc > 0 && (
-                      <span style={{ color: 'var(--neon-income)' }}>
-                        +{settings.currencySymbol}
-                        {dayInc.toFixed(2)}
-                      </span>
-                    )}
-                    {dayExp > 0 && (
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        -{settings.currencySymbol}
-                        {dayExp.toFixed(2)}
-                      </span>
+                  <div className="flex items-center gap-2.5 tabular-nums">
+                    {batchMode ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectGroup(items)}
+                        className="px-2 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer"
+                        style={{
+                          background: items.every((i) => selectedSet.has(i.id))
+                            ? 'var(--neon-primary)'
+                            : 'var(--bg-card-solid)',
+                          color: items.every((i) => selectedSet.has(i.id))
+                            ? 'var(--on-neon-primary)'
+                            : 'var(--neon-primary)',
+                          border: '1px solid var(--border-strong)',
+                        }}
+                      >
+                        {items.every((i) => selectedSet.has(i.id)) ? '取消本天' : '选本天'}
+                      </button>
+                    ) : (
+                      <>
+                        {dayInc > 0 && (
+                          <span style={{ color: 'var(--neon-income)' }}>
+                            +{settings.currencySymbol}
+                            {dayInc.toFixed(2)}
+                          </span>
+                        )}
+                        {dayExp > 0 && (
+                          <span style={{ color: 'var(--text-secondary)' }}>
+                            -{settings.currencySymbol}
+                            {dayExp.toFixed(2)}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
 
                 <div>
                   {items.map((tx, idx) => {
-                    const cat = categories.find((c) => c.id === tx.categoryId);
-                    const acc = accounts.find((a) => a.id === tx.accountId);
+                    const cat = categoryMap.get(tx.categoryId);
+                    const acc = accountMap.get(tx.accountId);
                     const src = SOURCE_LABELS[tx.source] || SOURCE_LABELS.manual;
                     const timeStr = new Date(tx.timestamp).toTimeString().slice(0, 5);
                     const canJumpSms = tx.source === 'sms' || Boolean(tx.smsSender);
+                    const txCur = resolveTxCurrency(tx, primaryCurrency);
+                    const isForeignTx = txCur !== primaryCurrency;
+                    const txSymbol = isForeignTx ? getCurrencyMeta(txCur).symbol : settings.currencySymbol;
+                    const isChecked = batchMode && selectedSet.has(tx.id);
 
                     return (
                       <div
                         key={tx.id}
                         role="button"
                         tabIndex={0}
-                        onClick={() => onEditTransaction(tx)}
+                        onClick={() => {
+                          if (batchMode) toggleSelectTx(tx.id);
+                          else onEditTransaction(tx);
+                        }}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') onEditTransaction(tx);
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            if (batchMode) toggleSelectTx(tx.id);
+                            else onEditTransaction(tx);
+                          }
                         }}
                         className="w-full px-4 py-3 flex items-center gap-3 text-left transition-colors cursor-pointer"
                         style={{
                           borderTop: idx > 0 ? '1px solid var(--border-subtle)' : 'none',
+                          background: isChecked
+                            ? 'color-mix(in srgb, var(--neon-expense) 8%, transparent)'
+                            : 'transparent',
                         }}
                       >
+                        {batchMode && (
+                          <div
+                            className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-all"
+                            style={{
+                              background: isChecked ? 'var(--neon-expense)' : 'var(--bg-input)',
+                              border: isChecked
+                                ? 'none'
+                                : '1.5px solid var(--border-strong)',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            {isChecked && <Check size={12} strokeWidth={3} />}
+                          </div>
+                        )}
                         <IconBadge
                           icon={cat?.icon || 'Tag'}
                           color={cat?.color || '#4F46E5'}
@@ -781,6 +1270,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                                 }}
                               >
                                 {tx.authorName}
+                              </span>
+                            )}
+                            {isForeignTx && (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 whitespace-nowrap"
+                                style={{
+                                  background: 'color-mix(in srgb, #2563EB 15%, transparent)',
+                                  color: '#2563EB',
+                                }}
+                              >
+                                {txCur}
                               </span>
                             )}
                             {tx.source !== 'manual' && (
@@ -814,7 +1314,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          {canJumpSms && (
+                          {canJumpSms && !batchMode && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -849,7 +1349,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             }}
                           >
                             {tx.type === 'income' ? '+' : '-'}
-                            {settings.currencySymbol}
+                            {txSymbol}
                             {tx.amount.toFixed(2)}
                           </div>
                         </div>
@@ -877,6 +1377,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
         onSelect={(dateKey) => setSelectedDayKey(dateKey)}
         onClose={() => setCalendarOpen(false)}
       />
+
+      {/* 3 秒防呆确认弹窗：批量删除账单 */}
+      <SafeDeleteModal
+        open={batchDeleteModalOpen && selectedSet.size > 0}
+        title={`确定要批量删除这 ${selectedSet.size} 笔账单吗？`}
+        targetSummary={selectedBatchSummary}
+        description="批量删除后，这些流水将从收支统计与消费曲线中移除，请冷静确认。"
+        confirmLabel={`确认删除 (${selectedSet.size})`}
+        onCancel={() => setBatchDeleteModalOpen(false)}
+        onConfirm={() => {
+          const ids = Array.from(selectedSet);
+          setBatchDeleteModalOpen(false);
+          setBatchMode(false);
+          setSelectedTxIds([]);
+          if (ids.length > 0 && onBatchDeleteTransactions) {
+            onBatchDeleteTransactions(ids);
+          }
+        }}
+      />
     </div>
   );
 };
+
+export const HomeView = memo(
+  HomeViewImpl,
+  (prev, next) => !prev.isActive && !next.isActive
+);

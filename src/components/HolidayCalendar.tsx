@@ -26,10 +26,15 @@ interface HolidayCalendarProps {
 const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
-function formatCompactMoney(val: number): string {
-  if (val >= 10000) return `${(val / 10000).toFixed(1)}w`;
-  if (val >= 1000) return `${Math.round(val)}`;
-  return Number.isInteger(val) ? String(val) : val.toFixed(1);
+function formatExactMoney(val: number): string {
+  const safe = Number.isFinite(val) ? val : 0;
+  return safe.toFixed(2);
+}
+
+function getDayCellFontSize(text: string): string {
+  if (text.length >= 9) return '6.5px';
+  if (text.length >= 7) return '7.2px';
+  return '8px';
 }
 
 export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
@@ -262,7 +267,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
             </span>
             <span className="font-bold tabular-nums truncate" style={{ color: 'var(--neon-expense)' }}>
               -{currencySymbol}
-              {formatCompactMoney(monthExpense)}
+              {formatExactMoney(monthExpense)}
             </span>
           </div>
           <div className="flex items-baseline justify-center gap-1 min-w-0">
@@ -271,7 +276,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
             </span>
             <span className="font-bold tabular-nums truncate" style={{ color: 'var(--neon-income)' }}>
               +{currencySymbol}
-              {formatCompactMoney(monthIncome)}
+              {formatExactMoney(monthIncome)}
             </span>
           </div>
           <div className="flex items-baseline justify-end gap-1 min-w-0">
@@ -286,7 +291,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
             >
               {monthNet >= 0 ? '+' : '-'}
               {currencySymbol}
-              {formatCompactMoney(Math.abs(monthNet))}
+              {formatExactMoney(Math.abs(monthNet))}
             </span>
           </div>
         </div>
@@ -496,36 +501,48 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                       ) : null}
                     </div>
 
-                    {/* 第 3 层：当日净额（减钱=绿色，钱变多了=红色） */}
+                    {/* 第 3 层：当日净额（精确到后两位，减钱=绿色，钱变多了=红色） */}
                     <div className="h-[10px] w-full flex items-center justify-center px-[1px]">
                       {hasTx && dayNet < 0 ? (
-                        <span
-                          className="text-[8.5px] font-bold tabular-nums leading-none whitespace-nowrap"
-                          style={{
-                            letterSpacing: '-0.03em',
-                            color: isRangeEdge ? 'var(--on-neon-primary)' : '#059669',
-                          }}
-                        >
-                          -{formatCompactMoney(Math.abs(dayNet))}
-                        </span>
+                        (() => {
+                          const label = `-${formatExactMoney(Math.abs(dayNet))}`;
+                          return (
+                            <span
+                              className="font-bold tabular-nums leading-none whitespace-nowrap"
+                              style={{
+                                fontSize: getDayCellFontSize(label),
+                                letterSpacing: '-0.04em',
+                                color: isRangeEdge ? 'var(--on-neon-primary)' : '#059669',
+                              }}
+                            >
+                              {label}
+                            </span>
+                          );
+                        })()
                       ) : hasTx && dayNet > 0 ? (
-                        <span
-                          className="text-[8.5px] font-bold tabular-nums leading-none whitespace-nowrap"
-                          style={{
-                            letterSpacing: '-0.03em',
-                            color: isRangeEdge ? 'var(--on-neon-primary)' : '#E11D48',
-                          }}
-                        >
-                          +{formatCompactMoney(dayNet)}
-                        </span>
+                        (() => {
+                          const label = `+${formatExactMoney(dayNet)}`;
+                          return (
+                            <span
+                              className="font-bold tabular-nums leading-none whitespace-nowrap"
+                              style={{
+                                fontSize: getDayCellFontSize(label),
+                                letterSpacing: '-0.04em',
+                                color: isRangeEdge ? 'var(--on-neon-primary)' : '#E11D48',
+                              }}
+                            >
+                              {label}
+                            </span>
+                          );
+                        })()
                       ) : hasTx ? (
                         <span
-                          className="text-[8.5px] font-semibold tabular-nums leading-none"
+                          className="text-[7.5px] font-semibold tabular-nums leading-none"
                           style={{
                             color: isRangeEdge ? 'var(--on-neon-primary)' : 'var(--text-muted)',
                           }}
                         >
-                          0
+                          0.00
                         </span>
                       ) : (
                         <span

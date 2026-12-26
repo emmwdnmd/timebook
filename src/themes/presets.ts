@@ -1,4 +1,4 @@
-import { ThemeId } from '../types/ledger';
+import { CustomThemePalette, CustomThemePreset, ThemeId } from '../types/ledger';
 
 export interface ThemePreset {
   id: ThemeId;
@@ -22,7 +22,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     vars: {
       '--bg-base': '#F5ECE0',
       '--bg-elevated': '#FFFDF8',
-      '--bg-card': 'rgba(255, 253, 248, 0.90)',
+      '--bg-card': 'rgba(255, 253, 248, 0.85)',
       '--bg-card-solid': '#FFFDF8',
       '--bg-input': '#EFE4D6',
       '--text-primary': '#2B1F17',
@@ -53,7 +53,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     vars: {
       '--bg-base': '#FCE7F0',
       '--bg-elevated': '#FFF9FC',
-      '--bg-card': 'rgba(255, 251, 253, 0.88)',
+      '--bg-card': 'rgba(255, 251, 253, 0.83)',
       '--bg-card-solid': '#FFFBFD',
       '--bg-input': '#F8D8E6',
       '--text-primary': '#3B1829',
@@ -84,7 +84,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     vars: {
       '--bg-base': '#DFF3EE',
       '--bg-elevated': '#F7FFFD',
-      '--bg-card': 'rgba(249, 255, 253, 0.89)',
+      '--bg-card': 'rgba(249, 255, 253, 0.84)',
       '--bg-card-solid': '#F9FFFD',
       '--bg-input': '#CEEBE4',
       '--text-primary': '#10312E',
@@ -115,7 +115,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     vars: {
       '--bg-base': '#E8F0FA',
       '--bg-elevated': '#FFFFFF',
-      '--bg-card': 'rgba(255, 255, 255, 0.90)',
+      '--bg-card': 'rgba(255, 255, 255, 0.84)',
       '--bg-card-solid': '#FFFFFF',
       '--bg-input': '#DCE7F6',
       '--text-primary': '#111B33',
@@ -146,7 +146,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     vars: {
       '--bg-base': '#E2E5EC',
       '--bg-elevated': '#F7F8FA',
-      '--bg-card': 'rgba(250, 251, 253, 0.90)',
+      '--bg-card': 'rgba(250, 251, 253, 0.85)',
       '--bg-card-solid': '#FAFBFD',
       '--bg-input': '#D6DBE5',
       '--text-primary': '#1E2430',
@@ -179,7 +179,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     vars: {
       '--bg-base': '#0B0C10',
       '--bg-elevated': '#13151C',
-      '--bg-card': 'rgba(22, 24, 32, 0.90)',
+      '--bg-card': 'rgba(22, 24, 32, 0.83)',
       '--bg-card-solid': '#161820',
       '--bg-input': '#1F222E',
       '--text-primary': '#F5F2EB',
@@ -202,133 +202,274 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'cyber-neon',
-    name: '深海星夜',
-    subtitle: '幽蓝夜空 · 星球与流星微光',
+    name: '柔雾星蓝',
+    subtitle: '低饱和柔雾炭蓝 · 月光浅星',
     decorTag: '星夜小星球',
     isDark: true,
-    previewColors: ['#0D1426', '#162038', '#5BC0F8', '#A78BFA'],
+    previewColors: ['#121620', '#1C2230', '#96B8DF', '#B8A8D8'],
     vars: {
-      '--bg-base': '#0D1426',
-      '--bg-elevated': '#131D34',
-      '--bg-card': 'rgba(22, 32, 56, 0.86)',
-      '--bg-card-solid': '#162038',
-      '--bg-input': '#1D2A47',
-      '--text-primary': '#EFF6FF',
-      '--text-secondary': '#9CB3D4',
-      '--text-muted': '#637B9E',
-      '--border-subtle': 'rgba(91, 192, 248, 0.16)',
-      '--border-strong': 'rgba(91, 192, 248, 0.42)',
-      '--neon-primary': '#5BC0F8',
-      '--on-neon-primary': '#0A1324',
-      '--neon-secondary': '#A78BFA',
-      '--neon-expense': '#FB7185',
-      '--neon-income': '#34D399',
-      '--neon-warn': '#FBBF24',
-      '--glow-primary': '0 0 18px rgba(91, 192, 248, 0.26)',
-      '--glow-expense': '0 0 14px rgba(251, 113, 133, 0.26)',
-      '--glow-income': '0 0 14px rgba(52, 211, 153, 0.24)',
-      '--bg-radial-1': 'rgba(91, 192, 248, 0.11)',
-      '--bg-radial-2': 'rgba(167, 139, 250, 0.11)',
+      '--bg-base': '#121620',
+      '--bg-elevated': '#181E2B',
+      '--bg-card': 'rgba(28, 34, 48, 0.84)',
+      '--bg-card-solid': '#1C2230',
+      '--bg-input': '#242C3D',
+      '--text-primary': '#ECEFF6',
+      '--text-secondary': '#A7B4CA',
+      '--text-muted': '#6F7E99',
+      '--border-subtle': 'rgba(150, 184, 223, 0.15)',
+      '--border-strong': 'rgba(150, 184, 223, 0.38)',
+      '--neon-primary': '#96B8DF',
+      '--on-neon-primary': '#111621',
+      '--neon-secondary': '#B8A8D8',
+      '--neon-expense': '#E68A9B',
+      '--neon-income': '#7ACBA6',
+      '--neon-warn': '#E5C07B',
+      '--glow-primary': '0 0 18px rgba(150, 184, 223, 0.18)',
+      '--glow-expense': '0 0 14px rgba(230, 138, 155, 0.20)',
+      '--glow-income': '0 0 14px rgba(122, 203, 166, 0.18)',
+      '--bg-radial-1': 'rgba(150, 184, 223, 0.09)',
+      '--bg-radial-2': 'rgba(184, 168, 216, 0.08)',
     },
   },
   {
     id: 'aurora-pulse',
-    name: '静谧松林',
-    subtitle: '森系深翠夜色 · 萤火嫩绿',
+    name: '雾松墨绿',
+    subtitle: '沉静莫兰迪松绿 · 暖砂萤火',
     decorTag: '夜林流萤枝',
     isDark: true,
-    previewColors: ['#0C1915', '#142620', '#5CE09B', '#67D5C4'],
+    previewColors: ['#111816', '#1B2522', '#95C4AD', '#CBBF9B'],
     vars: {
-      '--bg-base': '#0C1915',
-      '--bg-elevated': '#11211C',
-      '--bg-card': 'rgba(20, 38, 32, 0.88)',
-      '--bg-card-solid': '#142620',
-      '--bg-input': '#1B332B',
-      '--text-primary': '#ECFDF5',
-      '--text-secondary': '#97C4B3',
-      '--text-muted': '#5B8878',
-      '--border-subtle': 'rgba(92, 224, 155, 0.16)',
-      '--border-strong': 'rgba(92, 224, 155, 0.42)',
-      '--neon-primary': '#5CE09B',
-      '--on-neon-primary': '#091A13',
-      '--neon-secondary': '#67D5C4',
-      '--neon-expense': '#F87171',
-      '--neon-income': '#5CE09B',
-      '--neon-warn': '#FACC15',
-      '--glow-primary': '0 0 18px rgba(92, 224, 155, 0.24)',
-      '--glow-expense': '0 0 14px rgba(248, 113, 113, 0.24)',
-      '--glow-income': '0 0 14px rgba(92, 224, 155, 0.26)',
-      '--bg-radial-1': 'rgba(92, 224, 155, 0.10)',
-      '--bg-radial-2': 'rgba(250, 204, 21, 0.06)',
+      '--bg-base': '#111816',
+      '--bg-elevated': '#17201D',
+      '--bg-card': 'rgba(27, 37, 34, 0.85)',
+      '--bg-card-solid': '#1B2522',
+      '--bg-input': '#23302C',
+      '--text-primary': '#ECF2EE',
+      '--text-secondary': '#A3B8AE',
+      '--text-muted': '#6D837A',
+      '--border-subtle': 'rgba(149, 196, 173, 0.15)',
+      '--border-strong': 'rgba(149, 196, 173, 0.38)',
+      '--neon-primary': '#95C4AD',
+      '--on-neon-primary': '#101A16',
+      '--neon-secondary': '#CBBF9B',
+      '--neon-expense': '#E4898F',
+      '--neon-income': '#83C9A3',
+      '--neon-warn': '#E2C382',
+      '--glow-primary': '0 0 18px rgba(149, 196, 173, 0.18)',
+      '--glow-expense': '0 0 14px rgba(228, 137, 143, 0.18)',
+      '--glow-income': '0 0 14px rgba(131, 201, 163, 0.20)',
+      '--bg-radial-1': 'rgba(149, 196, 173, 0.08)',
+      '--bg-radial-2': 'rgba(203, 191, 155, 0.07)',
     },
   },
   {
     id: 'sunset-vapor',
-    name: '晚霞暖棕',
-    subtitle: '温柔可可晚霞 · 蜜桃橘云',
+    name: '暮霭烟棕',
+    subtitle: '温柔可可暖灰 · 陶桃暮云',
     decorTag: '落日云归燕',
     isDark: true,
-    previewColors: ['#1C1418', '#291E23', '#F39C6B', '#F07D9E'],
+    previewColors: ['#171314', '#241E20', '#DDA88E', '#CCA0AE'],
     vars: {
-      '--bg-base': '#1C1418',
-      '--bg-elevated': '#241A1F',
-      '--bg-card': 'rgba(41, 30, 35, 0.88)',
-      '--bg-card-solid': '#291E23',
-      '--bg-input': '#35272D',
-      '--text-primary': '#FDF2EC',
-      '--text-secondary': '#C9A8A2',
-      '--text-muted': '#8A6B67',
-      '--border-subtle': 'rgba(243, 156, 107, 0.18)',
-      '--border-strong': 'rgba(243, 156, 107, 0.44)',
-      '--neon-primary': '#F39C6B',
-      '--on-neon-primary': '#21130C',
-      '--neon-secondary': '#F07D9E',
-      '--neon-expense': '#F47185',
-      '--neon-income': '#4ADE80',
-      '--neon-warn': '#FBBF24',
-      '--glow-primary': '0 0 18px rgba(243, 156, 107, 0.24)',
-      '--glow-expense': '0 0 14px rgba(244, 113, 133, 0.24)',
-      '--glow-income': '0 0 14px rgba(74, 222, 128, 0.22)',
-      '--bg-radial-1': 'rgba(243, 156, 107, 0.12)',
-      '--bg-radial-2': 'rgba(240, 125, 158, 0.09)',
+      '--bg-base': '#171314',
+      '--bg-elevated': '#1F1A1C',
+      '--bg-card': 'rgba(36, 30, 32, 0.85)',
+      '--bg-card-solid': '#241E20',
+      '--bg-input': '#2E2629',
+      '--text-primary': '#F5EFEA',
+      '--text-secondary': '#BFAEA9',
+      '--text-muted': '#857370',
+      '--border-subtle': 'rgba(221, 168, 142, 0.16)',
+      '--border-strong': 'rgba(221, 168, 142, 0.38)',
+      '--neon-primary': '#DDA88E',
+      '--on-neon-primary': '#1F1410',
+      '--neon-secondary': '#CCA0AE',
+      '--neon-expense': '#E58A94',
+      '--neon-income': '#83C99F',
+      '--neon-warn': '#E5C384',
+      '--glow-primary': '0 0 18px rgba(221, 168, 142, 0.18)',
+      '--glow-expense': '0 0 14px rgba(229, 138, 148, 0.18)',
+      '--glow-income': '0 0 14px rgba(131, 201, 159, 0.18)',
+      '--bg-radial-1': 'rgba(221, 168, 142, 0.09)',
+      '--bg-radial-2': 'rgba(204, 160, 174, 0.08)',
     },
   },
   {
     id: 'matrix-mono',
-    name: '抹茶暗咖',
-    subtitle: '深烘咖啡棕绿 · 奶油抹茶',
+    name: '暖咖雾茶',
+    subtitle: '温润炭咖羊皮 · 燕麦茶绿',
     decorTag: '抹茶咖啡豆',
     isDark: true,
-    previewColors: ['#141814', '#1E241E', '#8BC992', '#D4B483'],
+    previewColors: ['#161512', '#22201B', '#CEB792', '#A2B89B'],
     vars: {
-      '--bg-base': '#141814',
-      '--bg-elevated': '#1A201A',
-      '--bg-card': 'rgba(30, 36, 30, 0.88)',
-      '--bg-card-solid': '#1E241E',
-      '--bg-input': '#273027',
-      '--text-primary': '#F1F5EE',
-      '--text-secondary': '#A7B8A5',
-      '--text-muted': '#6E7F6D',
-      '--border-subtle': 'rgba(139, 201, 146, 0.16)',
-      '--border-strong': 'rgba(139, 201, 146, 0.42)',
-      '--neon-primary': '#8BC992',
-      '--on-neon-primary': '#101A11',
-      '--neon-secondary': '#D4B483',
-      '--neon-expense': '#F07575',
-      '--neon-income': '#7BD68A',
-      '--neon-warn': '#E5B85B',
-      '--glow-primary': '0 0 18px rgba(139, 201, 146, 0.20)',
-      '--glow-expense': '0 0 14px rgba(240, 117, 117, 0.22)',
-      '--glow-income': '0 0 14px rgba(123, 214, 138, 0.22)',
-      '--bg-radial-1': 'rgba(139, 201, 146, 0.10)',
-      '--bg-radial-2': 'rgba(212, 180, 131, 0.08)',
+      '--bg-base': '#161512',
+      '--bg-elevated': '#1D1B17',
+      '--bg-card': 'rgba(34, 32, 27, 0.85)',
+      '--bg-card-solid': '#22201B',
+      '--bg-input': '#2C2922',
+      '--text-primary': '#F3F0E9',
+      '--text-secondary': '#B5AFA2',
+      '--text-muted': '#7D786C',
+      '--border-subtle': 'rgba(206, 183, 146, 0.15)',
+      '--border-strong': 'rgba(206, 183, 146, 0.38)',
+      '--neon-primary': '#CEB792',
+      '--on-neon-primary': '#1B1710',
+      '--neon-secondary': '#A2B89B',
+      '--neon-expense': '#DF8784',
+      '--neon-income': '#8AC492',
+      '--neon-warn': '#DFBF7E',
+      '--glow-primary': '0 0 18px rgba(206, 183, 146, 0.18)',
+      '--glow-expense': '0 0 14px rgba(223, 135, 132, 0.18)',
+      '--glow-income': '0 0 14px rgba(138, 196, 146, 0.18)',
+      '--bg-radial-1': 'rgba(206, 183, 146, 0.09)',
+      '--bg-radial-2': 'rgba(162, 184, 155, 0.07)',
     },
   },
 ];
 
-export function applyTheme(themeId: ThemeId, showNeonGlow = true): ThemePreset {
-  const preset = THEME_PRESETS.find((t) => t.id === themeId) || THEME_PRESETS[0];
+// ==================== 自定义 5 色主题智能衍生工具 ====================
+
+function parseHexRgb(hex: string, fallback: [number, number, number]): [number, number, number] {
+  const clean = (hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return fallback;
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((v) => v.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+function mixHex(a: string, b: string, weightB: number): string {
+  const [ar, ag, ab] = parseHexRgb(a, [245, 236, 224]);
+  const [br, bg, bb] = parseHexRgb(b, [30, 30, 30]);
+  const w = Math.max(0, Math.min(1, weightB));
+  return rgbToHex(ar * (1 - w) + br * w, ag * (1 - w) + bg * w, ab * (1 - w) + bb * w);
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const [r, g, b] = parseHexRgb(hex, [194, 103, 30]);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function getRelativeLuminance(hex: string): number {
+  const [r, g, b] = parseHexRgb(hex, [245, 236, 224]).map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function isColorDark(hex: string): boolean {
+  return getRelativeLuminance(hex) < 0.34;
+}
+
+export function suggestReadableTextColor(bgHex: string): string {
+  return isColorDark(bgHex) ? '#F3F1EC' : '#26201B';
+}
+
+export function buildCssVarsFromCustomPalette(palette: CustomThemePalette): {
+  isDark: boolean;
+  vars: Record<string, string>;
+} {
+  const bgBase = palette.bgBase || '#F5ECE0';
+  const bgCard = palette.bgCard || '#FFFDF8';
+  const primary = palette.primary || '#C2671E';
+  const secondary = palette.secondary || '#E3923F';
+  const textColor = palette.textColor || suggestReadableTextColor(bgCard);
+
+  const dark = isColorDark(bgBase);
+  const bgInput = dark
+    ? mixHex(bgCard, '#FFFFFF', 0.08)
+    : mixHex(bgBase, bgCard, 0.32);
+  const textSecondary = mixHex(textColor, bgCard, dark ? 0.30 : 0.36);
+  const textMuted = mixHex(textColor, bgCard, dark ? 0.52 : 0.56);
+  const onPrimary = isColorDark(primary) ? '#FFFFFF' : '#1A1612';
+
+  const vars: Record<string, string> = {
+    '--bg-base': bgBase,
+    '--bg-elevated': bgCard,
+    '--bg-card': hexToRgba(bgCard, dark ? 0.85 : 0.86),
+    '--bg-card-solid': bgCard,
+    '--bg-input': bgInput,
+    '--text-primary': textColor,
+    '--text-secondary': textSecondary,
+    '--text-muted': textMuted,
+    '--border-subtle': hexToRgba(primary, dark ? 0.17 : 0.16),
+    '--border-strong': hexToRgba(primary, dark ? 0.42 : 0.40),
+    '--neon-primary': primary,
+    '--on-neon-primary': onPrimary,
+    '--neon-secondary': secondary,
+    '--neon-expense': dark ? '#E88592' : '#D94352',
+    '--neon-income': dark ? '#7CCCA0' : '#15803D',
+    '--neon-warn': dark ? '#E5C178' : '#CA8A04',
+    '--glow-primary': dark
+      ? `0 0 18px ${hexToRgba(primary, 0.22)}`
+      : `0 4px 18px ${hexToRgba(primary, 0.20)}`,
+    '--glow-expense': dark
+      ? '0 0 14px rgba(232, 133, 146, 0.20)'
+      : '0 4px 14px rgba(217, 67, 82, 0.15)',
+    '--glow-income': dark
+      ? '0 0 14px rgba(124, 204, 160, 0.20)'
+      : '0 4px 14px rgba(21, 128, 61, 0.15)',
+    '--bg-radial-1': hexToRgba(primary, dark ? 0.10 : 0.13),
+    '--bg-radial-2': hexToRgba(secondary, dark ? 0.09 : 0.12),
+  };
+
+  return { isDark: dark, vars };
+}
+
+export function applyTheme(
+  themeId: ThemeId,
+  showNeonGlow = true,
+  customTheme?: CustomThemePreset | null
+): ThemePreset {
   const root = document.documentElement;
+  if (customTheme) {
+    const built = buildCssVarsFromCustomPalette(customTheme.palette);
+    Object.entries(built.vars).forEach(([key, val]) => {
+      root.style.setProperty(key, val);
+    });
+    root.setAttribute('data-theme', customTheme.id);
+    root.setAttribute('data-glow', showNeonGlow ? 'on' : 'off');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', customTheme.palette.bgBase);
+    }
+    return {
+      id: (customTheme.decorStyle !== 'none' ? customTheme.decorStyle : themeId) as ThemeId,
+      name: customTheme.name,
+      subtitle: '我的自定义 5 色风格',
+      decorTag: customTheme.decorStyle === 'none' ? '纯净极简' : '手绘贴片',
+      isDark: built.isDark,
+      previewColors: [
+        customTheme.palette.bgBase,
+        customTheme.palette.bgCard,
+        customTheme.palette.primary,
+        customTheme.palette.secondary,
+      ],
+      vars: built.vars,
+    };
+  }
+
+  const preset = THEME_PRESETS.find((t) => t.id === themeId) || THEME_PRESETS[0];
   Object.entries(preset.vars).forEach(([key, val]) => {
     root.style.setProperty(key, val);
   });

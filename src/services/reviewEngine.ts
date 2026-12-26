@@ -127,7 +127,7 @@ export function buildDailyReviewReport(
   if (avg7DayExpense > 0 && expenseTotal > 0) {
     if (vsAvgPercent > 20) {
       insights.push(
-        `较近 7 天日均消费（${settings.currencySymbol}${avg7DayExpense.toFixed(1)}）高出 ${vsAvgPercent}%。`
+        `较近 7 天日均消费（${settings.currencySymbol}${avg7DayExpense.toFixed(2)}）高出 ${vsAvgPercent}%。`
       );
     } else if (vsAvgPercent < -15) {
       insights.push(

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BatteryCharging,
@@ -6,11 +6,15 @@ import {
   BookOpen,
   Bot,
   Camera,
+  Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
+  ChevronRight,
   Copy,
   Cpu,
   Download,
+  Edit3,
   ExternalLink,
   Eye,
   EyeOff,
@@ -18,10 +22,12 @@ import {
   Fingerprint,
   FolderArchive,
   Gift,
+  Globe,
   HelpCircle,
   KeyRound,
   Loader2,
   Lock,
+  LogOut,
   Mail,
   MessageSquareText,
   Palette,
@@ -29,11 +35,13 @@ import {
   PlugZap,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sliders,
   Smartphone,
   Sparkles,
   Trash2,
   Upload,
+  Users,
   Wallet,
 } from 'lucide-react';
 import {
@@ -42,12 +50,20 @@ import {
   AiProviderId,
   AppSettings,
   Category,
+  CurrencyCode,
+  CustomThemePreset,
   MerchantMapping,
   NativePermissionStatus,
   ParseRule,
   ThemeId,
 } from '../types/ledger';
 import { THEME_PRESETS } from '../themes/presets';
+import {
+  formatRateNumber,
+  getCurrencyMeta,
+  getExchangeRate,
+} from '../services/currencyEngine';
+import { PrivacyVaultConfig } from '../services/privacyVault';
 import { parseRawEventOffline } from '../services/parserEngine';
 import {
   AI_PROVIDER_PRESETS,
@@ -57,6 +73,12 @@ import {
   ZHIPU_BASE_URL,
 } from '../services/aiService';
 import { SafeDeleteModal } from './SafeDeleteModal';
+import { CurrencyPickerModal, FxLiveStatus } from './CurrencyPickerModal';
+import {
+  CustomThemeEditorModal,
+  CustomThemeLibraryModal,
+  getDecorLabel,
+} from './CustomThemeModals';
 import {
   authenticateWithBiometric,
   CaptureDiagnosticsInfo,
@@ -64,6 +86,7 @@ import {
   getCaptureDiagnosticsNative,
   nativeHttpGetText,
   openAppDetailsSettings,
+  openExternalUrlNative,
   openNotificationSettings,
   openOverlaySettings,
   requestIgnoreBatteryOptimizations,
@@ -98,8 +121,16 @@ interface SettingsViewProps {
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   onLoadDemoData: () => void;
+  hasDemoBackup?: boolean;
+  demoBackupSummary?: string;
+  onRestoreDemoBackup?: () => void;
   onClearAllTransactions: () => void;
   onOpenOnboarding?: () => void;
+  privacyVault?: PrivacyVaultConfig;
+  onOpenPrivacyModal?: () => void;
+  onLockAndSwitchAccount?: () => void;
+  onOpenExportModal?: () => void;
+  fxLiveStatus?: FxLiveStatus;
   onNotify: (msg: string) => void;
 }
 
@@ -109,7 +140,7 @@ function escapeRegexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '2.1.0';
 const AUTHOR_FEEDBACK_EMAIL = '2019657820@qq.com';
 // 仅用于后台检测是否有新版本，界面绝不展示仓库地址
 const UPDATE_CHECK_ENDPOINT = 'https://api.github.com/repos/emmwdnmd/timebook/releases/latest';
@@ -176,7 +207,7 @@ const EMPTY_SECTIONS: Record<SettingsSectionKey, boolean> = {
   about: false,
 };
 
-export const SettingsView: React.FC<SettingsViewProps> = ({
+const SettingsViewImpl: React.FC<SettingsViewProps> = ({
   isActive = true,
   initialOpenSection,
   initialOpenNonce = 0,
@@ -200,8 +231,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onExportBackup,
   onImportBackup,
   onLoadDemoData,
+  hasDemoBackup = false,
+  demoBackupSummary,
+  onRestoreDemoBackup,
   onClearAllTransactions,
   onOpenOnboarding,
+  privacyVault,
+  onOpenPrivacyModal,
+  onLockAndSwitchAccount,
+  onOpenExportModal,
+  fxLiveStatus = 'live',
   onNotify,
 }) => {
   // 全部条目默认收起，手风琴互斥展开，切走再回来自动收起
@@ -224,14 +263,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [testingAi, setTestingAi] = useState(false);
   const [aiErrorMsg, setAiErrorMsg] = useState<string | null>(null);
 
-  // 版本检查更新 + 3 秒防呆删除弹窗状态
+  // 版本检查更新 + 3 秒防呆删除弹窗 + 自定义风格多选批量删除 + 主题货币弹窗状态
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [confirmClearTxModal, setConfirmClearTxModal] = useState(false);
   const [pendingDeleteRule, setPendingDeleteRule] = useState<ParseRule | null>(null);
+  const [customEditorOpen, setCustomEditorOpen] = useState(false);
+  const [editingCustomTheme, setEditingCustomTheme] = useState<CustomThemePreset | null>(null);
+  const [customLibraryOpen, setCustomLibraryOpen] = useState(false);
+  const [pendingDeleteCustomTheme, setPendingDeleteCustomTheme] = useState<CustomThemePreset | null>(null);
+  const [themeBatchMode, setThemeBatchMode] = useState(false);
+  const [selectedThemeIds, setSelectedThemeIds] = useState<string[]>([]);
+  const [confirmBatchDeleteThemes, setConfirmBatchDeleteThemes] = useState(false);
+  const [currencyPickerOpen, setCurrencyPickerOpen] = useState(false);
   const [updateCheckResult, setUpdateCheckResult] = useState<{
     status: 'idle' | 'latest' | 'available' | 'offline';
     latestTag?: string;
     releaseUrl?: string;
+    apkDownloadUrl?: string;
     summary?: string;
   }>({ status: 'idle' });
 
@@ -269,6 +317,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setShowAddRule(false);
       setConfirmClearTxModal(false);
       setPendingDeleteRule(null);
+      setCustomEditorOpen(false);
+      setCustomLibraryOpen(false);
+      setPendingDeleteCustomTheme(null);
+      setThemeBatchMode(false);
+      setSelectedThemeIds([]);
+      setConfirmBatchDeleteThemes(false);
+      setCurrencyPickerOpen(false);
       setAiErrorMsg(null);
     }
   }, [isActive]);
@@ -280,8 +335,65 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }));
   };
 
+  const customThemes = settings.customThemes || [];
+  const activeCustomTheme = settings.activeCustomThemeId
+    ? customThemes.find((t) => t.id === settings.activeCustomThemeId) || null
+    : null;
+  // 设置页最多展示 3 个自定义预设（若当前激活的排在 3 个以外，优先置顶展示）
+  const previewCustomThemes = (() => {
+    if (customThemes.length <= 3) return customThemes;
+    if (activeCustomTheme && !customThemes.slice(0, 3).some((t) => t.id === activeCustomTheme.id)) {
+      return [activeCustomTheme, ...customThemes.filter((t) => t.id !== activeCustomTheme.id).slice(0, 2)];
+    }
+    return customThemes.slice(0, 3);
+  })();
+
   const activeTheme =
     THEME_PRESETS.find((t) => t.id === settings.themeId) || THEME_PRESETS[0];
+  const currentThemeSummary = activeCustomTheme
+    ? `当前：${activeCustomTheme.name}（自定义 · ${getDecorLabel(activeCustomTheme.decorStyle)}）`
+    : `当前：${activeTheme.name} · ${activeTheme.decorTag}`;
+
+  const handleSaveCustomTheme = (preset: CustomThemePreset, applyNow: boolean) => {
+    const exists = customThemes.some((t) => t.id === preset.id);
+    const nextList = exists
+      ? customThemes.map((t) => (t.id === preset.id ? preset : t))
+      : [preset, ...customThemes];
+    onUpdateSettings({
+      customThemes: nextList,
+      ...(applyNow ? { activeCustomThemeId: preset.id } : {}),
+    });
+    setCustomEditorOpen(false);
+    setEditingCustomTheme(null);
+    onNotify(exists ? `已更新自定义风格「${preset.name}」` : `已保存并启用「${preset.name}」`);
+  };
+
+  const handleDeleteCustomTheme = (presetId: string) => {
+    const target = customThemes.find((t) => t.id === presetId);
+    const nextList = customThemes.filter((t) => t.id !== presetId);
+    onUpdateSettings({
+      customThemes: nextList,
+      ...(settings.activeCustomThemeId === presetId ? { activeCustomThemeId: null } : {}),
+    });
+    if (target) onNotify(`已删除自定义风格「${target.name}」`);
+  };
+
+  const handleDeleteManyCustomThemes = (presetIds: string[]) => {
+    if (presetIds.length === 0) return;
+    const idSet = new Set(presetIds);
+    const removedCount = customThemes.filter((t) => idSet.has(t.id)).length;
+    if (removedCount === 0) return;
+    const nextList = customThemes.filter((t) => !idSet.has(t.id));
+    const activeWasDeleted =
+      Boolean(settings.activeCustomThemeId) && idSet.has(settings.activeCustomThemeId!);
+    onUpdateSettings({
+      customThemes: nextList,
+      ...(activeWasDeleted ? { activeCustomThemeId: null } : {}),
+    });
+    setThemeBatchMode(false);
+    setSelectedThemeIds([]);
+    onNotify(`已批量删除 ${removedCount} 个自定义风格`);
+  };
   const activeAiPreset =
     AI_PROVIDER_PRESETS.find((p) => p.id === aiConfig.provider) || AI_PROVIDER_PRESETS[0];
   const freeAiPresets = AI_PROVIDER_PRESETS.filter((p) => p.isFreeFriendly);
@@ -395,24 +507,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // === 版本检查与邮箱复制 ===
+  // === 版本检查与邮箱复制（直连 Release 解析新版标签与 APK 直链） ===
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
-      const res = await nativeHttpGetText(UPDATE_CHECK_ENDPOINT, 8000);
+      const res = await nativeHttpGetText(UPDATE_CHECK_ENDPOINT, 12000);
       if (res.status === 200 && res.body) {
         const data = JSON.parse(res.body) as {
           tag_name?: string;
           html_url?: string;
           name?: string;
+          assets?: Array<{ name?: string; browser_download_url?: string }>;
         };
         const tag = (data.tag_name || '').trim();
+        const apkAsset = (data.assets || []).find(
+          (a) => a.name?.toLowerCase().endsWith('.apk') && a.browser_download_url
+        );
         if (tag && compareSemver(tag, APP_VERSION) > 0) {
           setUpdateCheckResult({
             status: 'available',
             latestTag: tag,
             releaseUrl: data.html_url || '',
+            apkDownloadUrl: apkAsset?.browser_download_url || '',
             summary: data.name || `发现新版本 ${tag}`,
           });
           onNotify(`发现新版本 ${tag}`);
@@ -426,18 +543,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       } else {
         setUpdateCheckResult({
-          status: 'latest',
-          latestTag: `v${APP_VERSION}`,
-          summary: `当前 v${APP_VERSION} 已经是最新版啦`,
+          status: 'offline',
+          summary: `暂时连不上更新服务器（状态 ${res.status}），稍后再试`,
         });
-        onNotify(`当前 v${APP_VERSION} 已是最新版本`);
+        onNotify('暂时连不上更新服务器，请稍后再试');
       }
     } catch {
       setUpdateCheckResult({
         status: 'offline',
-        summary: '当前没连网，联网后随时可以点这里查新版',
+        summary: '当前网络无法连接更新服务器，联网或换网络后再试',
       });
-      onNotify('当前离线，联网后再查');
+      onNotify('当前无法连接更新服务器，稍后再试');
     } finally {
       setCheckingUpdate(false);
     }
@@ -633,7 +749,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 0. 指纹锁 */}
+      {/* 0. 隐私安全中心（指纹锁 + 自定义密码 + 家庭多账号独立空间） */}
       <div className="neon-card-accent p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -649,7 +765,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 flex-nowrap">
                 <span className="text-sm font-bold whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
-                  指纹锁
+                  指纹与隐私空间
                 </span>
                 {settings.biometricLockEnabled && (
                   <span
@@ -659,12 +775,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       color: 'var(--neon-income)',
                     }}
                   >
-                    已开启
+                    指纹已开
                   </span>
                 )}
               </div>
               <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                打开软件时验证本人指纹
+                指纹锁 · 自定义密码 · 家庭多账号独立隔离空间
               </div>
             </div>
           </div>
@@ -673,7 +789,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             disabled={bioChecking}
             onClick={handleToggleBiometricLock}
-            className="px-3.5 py-1.5 rounded-xl text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-60"
+            className="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-60"
             style={{
               background: settings.biometricLockEnabled
                 ? 'color-mix(in srgb, var(--neon-expense) 14%, transparent)'
@@ -683,9 +799,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 : 'var(--on-neon-primary)',
             }}
           >
-            {bioChecking ? '检测中' : settings.biometricLockEnabled ? '关闭' : '开启'}
+            {bioChecking ? '检测中' : settings.biometricLockEnabled ? '关指纹' : '开指纹'}
           </button>
         </div>
+
+        {/* 密码锁 & 家庭多账号独立空间快捷入口 */}
+        {onOpenPrivacyModal && (
+          <div
+            className="pt-2 flex items-center justify-between gap-2"
+            style={{ borderTop: '1px solid var(--border-subtle)' }}
+          >
+            <button
+              type="button"
+              onClick={onOpenPrivacyModal}
+              className="flex-1 px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer text-left"
+              style={{
+                background: 'var(--bg-input)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                {privacyVault?.mode === 'multi_user' ? (
+                  <Users size={14} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+                ) : (
+                  <KeyRound size={14} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+                )}
+                <span className="truncate">
+                  {privacyVault?.mode === 'multi_user'
+                    ? `家庭空间：${
+                        privacyVault.profiles.find((p) => p.id === privacyVault.activeProfileId)
+                          ?.displayName || '已开启'
+                      }（${privacyVault.profiles.length}人隔离）`
+                    : privacyVault?.mode === 'passcode'
+                    ? '自定义密码锁已开启（点此修改）'
+                    : '设置密码锁 / 家庭多账号独立空间'}
+                </span>
+              </span>
+              <ChevronRight size={14} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
+            </button>
+
+            {privacyVault && privacyVault.mode !== 'none' && onLockAndSwitchAccount && (
+              <button
+                type="button"
+                onClick={onLockAndSwitchAccount}
+                className="px-2.5 py-2 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-primary) 14%, var(--bg-input))',
+                  color: 'var(--neon-primary)',
+                }}
+              >
+                <LogOut size={12} />
+                <span>{privacyVault.mode === 'multi_user' ? '换账号' : '锁屏'}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {settings.biometricLockEnabled && (
           <label
@@ -712,16 +880,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 1. 主题皮肤（暖杏纸白置顶默认 + 每套专属手绘贴片） */}
+      {/* 1. 主题皮肤（暖杏纸白默认 + 柔雾暗光系 + 自定义 5 色预设） */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'theme',
           <Palette size={17} />,
-          '主题皮肤与手绘装饰',
-          `当前：${activeTheme.name} · ${activeTheme.decorTag}`
+          '主题皮肤与自定义风格',
+          currentThemeSummary
         )}
         {openSections.theme && (
-          <div className="motion-expand px-4 pb-4 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="motion-expand px-4 pb-4 space-y-3.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
             <div className="flex items-center justify-between pt-3 text-xs">
               <span style={{ color: 'var(--text-secondary)' }}>卡片柔光效果</span>
               <input
@@ -732,9 +900,282 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </div>
 
+            {/* 自定义 5 色风格预设区（最多展示 3 个，支持多选批量删除，超出点「详细」带搜索全量管理） */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-bold flex items-center gap-1" style={{ color: 'var(--neon-primary)' }}>
+                  <Sparkles size={12} />
+                  <span>我的自定义风格{customThemes.length > 0 ? ` (${customThemes.length})` : ''}</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {customThemes.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setThemeBatchMode((v) => !v);
+                        setSelectedThemeIds([]);
+                      }}
+                      className="px-2 py-1 rounded-full text-[10.5px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                      style={{
+                        background: themeBatchMode
+                          ? 'color-mix(in srgb, var(--neon-expense) 14%, var(--bg-input))'
+                          : 'var(--bg-input)',
+                        color: themeBatchMode ? 'var(--neon-expense)' : 'var(--text-secondary)',
+                        border: `1px solid ${themeBatchMode ? 'var(--neon-expense)' : 'var(--border-subtle)'}`,
+                      }}
+                    >
+                      <CheckSquare size={10} />
+                      <span>{themeBatchMode ? '退出' : '多选'}</span>
+                    </button>
+                  )}
+                  {customThemes.length > 3 && !themeBatchMode && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomLibraryOpen(true)}
+                      className="px-2 py-1 rounded-full text-[10.5px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                      style={{
+                        background: 'color-mix(in srgb, var(--neon-primary) 12%, var(--bg-input))',
+                        color: 'var(--neon-primary)',
+                        border: '1px solid var(--border-strong)',
+                      }}
+                    >
+                      <span>详细</span>
+                      <ChevronRight size={11} />
+                    </button>
+                  )}
+                  {!themeBatchMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingCustomTheme(null);
+                        setCustomEditorOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-full text-[10.5px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                      style={{
+                        background: 'var(--neon-primary)',
+                        color: 'var(--on-neon-primary)',
+                      }}
+                    >
+                      <Plus size={11} />
+                      <span>调一个新风格</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {themeBatchMode && customThemes.length > 0 && (
+                <div
+                  className="motion-expand px-3 py-2 rounded-2xl flex items-center justify-between gap-2"
+                  style={{
+                    background: 'color-mix(in srgb, var(--neon-expense) 10%, var(--bg-input))',
+                    border: '1px solid color-mix(in srgb, var(--neon-expense) 38%, transparent)',
+                  }}
+                >
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedThemeIds.length === previewCustomThemes.length) {
+                          setSelectedThemeIds([]);
+                        } else {
+                          setSelectedThemeIds(previewCustomThemes.map((t) => t.id));
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                      style={{
+                        background: 'var(--bg-card-solid)',
+                        color: 'var(--neon-primary)',
+                        border: '1px solid var(--border-strong)',
+                      }}
+                    >
+                      {selectedThemeIds.length === previewCustomThemes.length ? '取消全选' : '全选本页'}
+                    </button>
+                    <span className="text-[11px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      已选 {selectedThemeIds.length} 个
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={selectedThemeIds.length === 0}
+                    onClick={() => setConfirmBatchDeleteThemes(true)}
+                    className="px-2.5 py-1 rounded-xl text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                    style={{
+                      background: 'var(--neon-expense)',
+                      color: '#FFFFFF',
+                    }}
+                  >
+                    <Trash2 size={11} />
+                    <span>删除所选({selectedThemeIds.length})</span>
+                  </button>
+                </div>
+              )}
+
+              {previewCustomThemes.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCustomTheme(null);
+                    setCustomEditorOpen(true);
+                  }}
+                  className="w-full p-3 rounded-2xl text-left flex items-center justify-between gap-2 cursor-pointer"
+                  style={{
+                    background: 'var(--bg-input)',
+                    border: '1px dashed var(--border-strong)',
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                      自由搭配色彩 1 ~ 5，保存专属预设
+                    </div>
+                    <div className="text-[10.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      背景、卡片、按钮、点缀与文字分色定制，可起名如预设一、预设二
+                    </div>
+                  </div>
+                  <ChevronRight size={15} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+                </button>
+              ) : (
+                <div className="grid grid-cols-1 gap-1.5">
+                  {previewCustomThemes.map((preset) => {
+                    const active = settings.activeCustomThemeId === preset.id;
+                    const checked = themeBatchMode && selectedThemeIds.includes(preset.id);
+                    const dots = [
+                      preset.palette.bgBase,
+                      preset.palette.bgCard,
+                      preset.palette.primary,
+                      preset.palette.secondary,
+                      preset.palette.textColor,
+                    ];
+                    return (
+                      <div
+                        key={preset.id}
+                        onClick={() => {
+                          if (themeBatchMode) {
+                            setSelectedThemeIds((prev) =>
+                              prev.includes(preset.id)
+                                ? prev.filter((id) => id !== preset.id)
+                                : [...prev, preset.id]
+                            );
+                          } else {
+                            onUpdateSettings({
+                              activeCustomThemeId: preset.id,
+                            });
+                          }
+                        }}
+                        className="p-2.5 rounded-2xl flex items-center justify-between gap-2 text-left transition-all cursor-pointer"
+                        style={{
+                          background: checked
+                            ? 'color-mix(in srgb, var(--neon-expense) 11%, var(--bg-input))'
+                            : active
+                            ? 'color-mix(in srgb, var(--neon-primary) 12%, var(--bg-input))'
+                            : 'var(--bg-input)',
+                          border: `1.5px solid ${
+                            checked
+                              ? 'var(--neon-expense)'
+                              : active
+                              ? 'var(--neon-primary)'
+                              : 'var(--border-subtle)'
+                          }`,
+                        }}
+                      >
+                        {themeBatchMode && (
+                          <div
+                            className="w-5 h-5 rounded-full flex items-center justify-center shrink-0"
+                            style={{
+                              background: checked ? 'var(--neon-expense)' : 'var(--bg-card-solid)',
+                              border: checked ? 'none' : '1.5px solid var(--border-strong)',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            {checked && <Check size={12} strokeWidth={3} />}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-xs font-bold flex items-center gap-1.5 flex-wrap" style={{ color: 'var(--text-primary)' }}>
+                            <span className="truncate">{preset.name}</span>
+                            <span
+                              className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium"
+                              style={{
+                                background: 'var(--bg-card-solid)',
+                                color: 'var(--text-secondary)',
+                                border: '1px solid var(--border-subtle)',
+                              }}
+                            >
+                              {getDecorLabel(preset.decorStyle)}
+                            </span>
+                            {active && <CheckCircle2 size={13} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {dots.map((c, idx) => (
+                              <span
+                                key={idx}
+                                className="w-3.5 h-3.5 rounded-full"
+                                style={{
+                                  backgroundColor: c,
+                                  border: '1px solid rgba(128,128,128,0.32)',
+                                }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+
+                        {!themeBatchMode && (
+                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCustomTheme(preset);
+                                setCustomEditorOpen(true);
+                              }}
+                              className="p-1.5 rounded-xl cursor-pointer"
+                              style={{
+                                background: 'var(--bg-card-solid)',
+                                color: 'var(--text-secondary)',
+                                border: '1px solid var(--border-subtle)',
+                              }}
+                              title="修改名字或配色"
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteCustomTheme(preset)}
+                              className="p-1.5 rounded-xl cursor-pointer"
+                              style={{
+                                background: 'color-mix(in srgb, var(--neon-expense) 11%, var(--bg-card-solid))',
+                                color: 'var(--neon-expense)',
+                              }}
+                              title="删除预设"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {customThemes.length > 3 && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomLibraryOpen(true)}
+                      className="w-full py-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      style={{
+                        background: 'var(--bg-input)',
+                        color: 'var(--neon-primary)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <span>查看全部 {customThemes.length} 个预设（搜索 / 批量删）</span>
+                      <ChevronRight size={13} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
             {([
               { label: '浅色手账系（白天护眼）', list: THEME_PRESETS.filter((t) => !t.isDark) },
-              { label: '暗色柔光系（晚上不刺眼）', list: THEME_PRESETS.filter((t) => t.isDark) },
+              { label: '暗色柔光系（低饱和护眼不刺眼）', list: THEME_PRESETS.filter((t) => t.isDark) },
             ]).map((group) => (
               <div key={group.label} className="space-y-1.5">
                 <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
@@ -742,12 +1183,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="grid grid-cols-1 gap-1.5">
                   {group.list.map((theme) => {
-                    const active = settings.themeId === theme.id;
+                    const active = !settings.activeCustomThemeId && settings.themeId === theme.id;
                     return (
                       <button
                         key={theme.id}
                         type="button"
-                        onClick={() => onUpdateSettings({ themeId: theme.id as ThemeId })}
+                        onClick={() =>
+                          onUpdateSettings({
+                            themeId: theme.id as ThemeId,
+                            activeCustomThemeId: null,
+                          })
+                        }
                         className="p-2.5 rounded-2xl flex items-center justify-between text-left transition-all cursor-pointer"
                         style={{
                           background: active
@@ -1882,20 +2328,139 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
               />
             </label>
+
+            {/* 本国主货币与实时国际汇率（主题弹窗切换 + 实时牌价速览，无需手动刷新！） */}
+            <div
+              className="p-3 rounded-2xl space-y-2.5"
+              style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                  <Globe size={14} style={{ color: 'var(--neon-primary)' }} />
+                  本国主货币（与外币分开核算）
+                </span>
+                <span
+                  className="px-2 py-0.5 rounded-full text-[9.5px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                  style={{
+                    background:
+                      fxLiveStatus === 'live'
+                        ? 'color-mix(in srgb, var(--neon-income) 15%, transparent)'
+                        : 'var(--bg-card-solid)',
+                    color:
+                      fxLiveStatus === 'live'
+                        ? 'var(--neon-income)'
+                        : fxLiveStatus === 'syncing'
+                        ? 'var(--neon-primary)'
+                        : 'var(--text-muted)',
+                  }}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${fxLiveStatus !== 'offline' ? 'animate-pulse' : ''}`}
+                    style={{
+                      backgroundColor:
+                        fxLiveStatus === 'live'
+                          ? 'var(--neon-income)'
+                          : fxLiveStatus === 'syncing'
+                          ? 'var(--neon-primary)'
+                          : 'var(--text-muted)',
+                    }}
+                  />
+                  {fxLiveStatus === 'syncing'
+                    ? '实时同步中'
+                    : fxLiveStatus === 'live'
+                    ? '实时汇率'
+                    : '离线参考'}
+                </span>
+              </div>
+
+              {(() => {
+                const curPrimaryCode: CurrencyCode = settings.primaryCurrency || 'CNY';
+                const pMeta = getCurrencyMeta(curPrimaryCode);
+                const sampleCodes: CurrencyCode[] = (['USD', 'HKD', 'JPY', 'EUR'] as CurrencyCode[])
+                  .filter((c) => c !== curPrimaryCode)
+                  .slice(0, 3);
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setCurrencyPickerOpen(true)}
+                      className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer text-left active:scale-[0.99]"
+                      style={{
+                        background: 'var(--bg-card-solid)',
+                        border: '1px solid var(--border-strong)',
+                      }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-lg leading-none">{pMeta.flag}</span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                            {pMeta.name} · {pMeta.region}
+                          </div>
+                          <div className="text-[10px] font-mono" style={{ color: 'var(--text-muted)' }}>
+                            {pMeta.code} · {pMeta.symbol}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className="px-2 py-1 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-0.5 shrink-0"
+                        style={{
+                          background: 'color-mix(in srgb, var(--neon-primary) 12%, transparent)',
+                          color: 'var(--neon-primary)',
+                        }}
+                      >
+                        <span>切换</span>
+                        <ChevronRight size={12} />
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 flex-wrap text-[10px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      {sampleCodes.map((code) => {
+                        const r = getExchangeRate(code, curPrimaryCode, settings.fxRatesToUsd);
+                        const unit100 = r < 0.1;
+                        return (
+                          <span
+                            key={code}
+                            className="px-2 py-0.5 rounded-lg"
+                            style={{ background: 'var(--bg-card-solid)' }}
+                          >
+                            {unit100 ? '100' : '1'} {code} ≈ {pMeta.symbol}
+                            {formatRateNumber(unit100 ? r * 100 : r)}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
           </div>
         )}
       </div>
 
-      {/* 6. 导入账单与本地备份 */}
+      {/* 6. 多格式导入导出与本地备份 */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'data',
           <FolderArchive size={17} />,
-          '账单导入与本地备份',
-          '导入微信/支付宝账单 · 导出或恢复备份'
+          '多格式导入导出与本地备份',
+          '微信/支付宝/钱迹/鲨鱼/Excel 导入 · 5 种格式导出'
         )}
         {openSections.data && (
           <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+            {onOpenExportModal && (
+              <button
+                type="button"
+                onClick={onOpenExportModal}
+                className="w-full py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                style={{
+                  background: 'var(--neon-primary)',
+                  color: 'var(--on-neon-primary)',
+                }}
+              >
+                <FileUp size={14} />
+                打开多格式账单导入 & 导出中心（CSV / Excel / MD / JSON / TXT）
+              </button>
+            )}
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -1908,7 +2473,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
               >
                 <FileUp size={14} style={{ color: 'var(--neon-primary)' }} />
-                导入微信/支付宝账单
+                快速导入旧账单
               </button>
 
               <button
@@ -1949,10 +2514,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   border: '1px solid var(--border-subtle)',
                 }}
               >
-                <Sparkles size={14} />
-                填几笔体验账单
+                <Sparkles size={14} style={{ color: 'var(--neon-warn)' }} />
+                填体验账单+日记
               </button>
             </div>
+
+            {/* 体验模式保护：一键撤销体验并 100% 恢复自己的原始数据 */}
+            {hasDemoBackup && onRestoreDemoBackup && (
+              <div
+                className="p-3 rounded-2xl flex items-center justify-between gap-2.5 motion-expand"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-income) 11%, var(--bg-input))',
+                  border: '1.5px solid color-mix(in srgb, var(--neon-income) 45%, transparent)',
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold" style={{ color: 'var(--neon-income)' }}>
+                    当前正在体验演示数据（含图文日记）
+                  </div>
+                  <div className="text-[10.5px] mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {demoBackupSummary || '你的原始账单与日记已安全备份'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onRestoreDemoBackup}
+                  className="px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer active:scale-95"
+                  style={{
+                    background: 'var(--neon-income)',
+                    color: '#FFFFFF',
+                  }}
+                >
+                  <RotateCcw size={12} />
+                  <span>撤销并恢复</span>
+                </button>
+              </div>
+            )}
 
             {/* 苹果手机快捷指令 */}
             <div
@@ -2002,7 +2599,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <input
               ref={csvInputRef}
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.xlsx,.tsv,.json,.txt"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -2088,22 +2685,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   {updateCheckResult.summary}
                 </span>
-                {updateCheckResult.status === 'available' && updateCheckResult.releaseUrl && (
-                  <a
-                    href={updateCheckResult.releaseUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-0.5 shrink-0 whitespace-nowrap"
-                    style={{
-                      background: 'var(--bg-card-solid)',
-                      color: 'var(--neon-primary)',
-                      border: '1px solid var(--border-subtle)',
-                    }}
-                  >
-                    <span>去下载</span>
-                    <ExternalLink size={10} />
-                  </a>
-                )}
+                {updateCheckResult.status === 'available' &&
+                  (updateCheckResult.apkDownloadUrl || updateCheckResult.releaseUrl) && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {updateCheckResult.apkDownloadUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void openExternalUrlNative(updateCheckResult.apkDownloadUrl!)}
+                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
+                          style={{
+                            background: 'var(--neon-income)',
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          <Download size={10} />
+                          <span>下载新版</span>
+                        </button>
+                      )}
+                      {updateCheckResult.releaseUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void openExternalUrlNative(updateCheckResult.releaseUrl!)}
+                          className="px-2 py-1 rounded-lg text-[10px] font-semibold inline-flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
+                          style={{
+                            background: 'var(--bg-card-solid)',
+                            color: 'var(--neon-primary)',
+                            border: '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          <span>详情</span>
+                          <ExternalLink size={10} />
+                        </button>
+                      )}
+                    </div>
+                  )}
               </div>
             )}
 
@@ -2169,6 +2784,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }}
       />
 
+      {/* 自定义 5 色风格编辑器弹窗 */}
+      <CustomThemeEditorModal
+        open={customEditorOpen}
+        editingPreset={editingCustomTheme}
+        existingPresets={customThemes}
+        onClose={() => {
+          setCustomEditorOpen(false);
+          setEditingCustomTheme(null);
+        }}
+        onSave={handleSaveCustomTheme}
+      />
+
+      {/* 全部自定义风格「详细」弹窗（带顶部搜索 + 不限数量） */}
+      <CustomThemeLibraryModal
+        open={customLibraryOpen}
+        presets={customThemes}
+        activeCustomThemeId={settings.activeCustomThemeId}
+        onClose={() => setCustomLibraryOpen(false)}
+        onApply={(presetId) => {
+          onUpdateSettings({ activeCustomThemeId: presetId });
+        }}
+        onCreateNew={() => {
+          setEditingCustomTheme(null);
+          setCustomEditorOpen(true);
+        }}
+        onEdit={(preset) => {
+          setEditingCustomTheme(preset);
+          setCustomEditorOpen(true);
+        }}
+        onDelete={handleDeleteCustomTheme}
+        onDeleteMany={handleDeleteManyCustomThemes}
+      />
+
+      {/* 主题风格国家/主货币选择弹窗 */}
+      <CurrencyPickerModal
+        open={currencyPickerOpen}
+        title="切换本国主货币"
+        subtitle="主货币用于账本核心统计，其余国家货币自动归入外币独立资产舱"
+        selectedCurrency={settings.primaryCurrency || 'CNY'}
+        primaryCurrency={settings.primaryCurrency || 'CNY'}
+        fxRatesToUsd={settings.fxRatesToUsd}
+        fxUpdatedAt={settings.fxUpdatedAt}
+        fxLiveStatus={fxLiveStatus}
+        onSelect={(nextCode) => {
+          const meta = getCurrencyMeta(nextCode);
+          onUpdateSettings({
+            primaryCurrency: nextCode,
+            currencySymbol: meta.symbol,
+          });
+          onNotify(`主货币已切换为 ${meta.name} (${meta.code})`);
+        }}
+        onClose={() => setCurrencyPickerOpen(false)}
+      />
+
+      {/* 3 秒冷静期防呆弹窗：批量删除自定义风格 */}
+      <SafeDeleteModal
+        open={confirmBatchDeleteThemes && selectedThemeIds.length > 0}
+        title={`确定要批量删除这 ${selectedThemeIds.length} 个自定义风格吗？`}
+        targetSummary={`将移除 ${selectedThemeIds.length} 个自定义皮肤预设`}
+        description="若包含当前正在使用的皮肤，会自动安全切回默认的暖杏纸白。"
+        confirmLabel={`确认删除 (${selectedThemeIds.length})`}
+        onCancel={() => setConfirmBatchDeleteThemes(false)}
+        onConfirm={() => {
+          setConfirmBatchDeleteThemes(false);
+          handleDeleteManyCustomThemes(selectedThemeIds);
+        }}
+      />
+
+      {/* 3 秒冷静期防呆弹窗：删除自定义风格 */}
+      <SafeDeleteModal
+        open={Boolean(pendingDeleteCustomTheme)}
+        title="确定要删除这个自定义风格吗？"
+        targetSummary={pendingDeleteCustomTheme ? `风格「${pendingDeleteCustomTheme.name}」` : undefined}
+        description="删除后若正在使用该风格，会自动切回默认主题。"
+        onCancel={() => setPendingDeleteCustomTheme(null)}
+        onConfirm={() => {
+          if (pendingDeleteCustomTheme) {
+            handleDeleteCustomTheme(pendingDeleteCustomTheme.id);
+          }
+          setPendingDeleteCustomTheme(null);
+        }}
+      />
+
       {/* 3 秒冷静期防呆弹窗：删除自定义识别规则 */}
       <SafeDeleteModal
         open={Boolean(pendingDeleteRule)}
@@ -2187,3 +2885,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </div>
   );
 };
+
+export const SettingsView = memo(
+  SettingsViewImpl,
+  (prev, next) =>
+    !prev.isActive &&
+    !next.isActive &&
+    prev.initialOpenNonce === next.initialOpenNonce
+);

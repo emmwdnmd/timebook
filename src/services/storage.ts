@@ -16,22 +16,38 @@ import {
   AppSettings,
   Category,
   DailyReviewNote,
+  DemoBackupSnapshot,
   DiaryEntry,
   LedgerBackupData,
   LedgerBook,
   MerchantMapping,
   ParseRule,
   PetState,
+  RecurringRule,
   SavedAiReview,
   ScheduleItem,
   Transaction,
 } from '../types/ledger';
+import { DEFAULT_PROFILE_ID } from './privacyVault';
 
 const STORAGE_KEY = 'neon_ledger_offline_state_v1';
 const DB_NAME = 'NeonLedgerOfflineDB';
 const STORE_NAME = 'kv_store';
 const STATE_RECORD_KEY = 'app_state_v1';
-const CURRENT_SCHEMA_VERSION = 7;
+const CURRENT_SCHEMA_VERSION = 8;
+
+function resolveStorageKeys(profileId = DEFAULT_PROFILE_ID): {
+  idbKey: string;
+  lsKey: string;
+} {
+  if (!profileId || profileId === DEFAULT_PROFILE_ID) {
+    return { idbKey: STATE_RECORD_KEY, lsKey: STORAGE_KEY };
+  }
+  return {
+    idbKey: `app_state_profile_${profileId}`,
+    lsKey: `${STORAGE_KEY}_profile_${profileId}`,
+  };
+}
 
 export interface LedgerState {
   schemaVersion?: number;
@@ -42,12 +58,14 @@ export interface LedgerState {
   dailyNotes: Record<string, DailyReviewNote>;
   diaryEntries: Record<string, DiaryEntry>;
   schedules: ScheduleItem[];
+  recurringRules: RecurringRule[];
   aiReviews: Record<string, SavedAiReview>;
   aiConfig: AiConfig;
   pet: PetState;
   rules: ParseRule[];
   merchantMappings: MerchantMapping[];
   settings: AppSettings;
+  demoBackupSnapshot?: DemoBackupSnapshot | null;
 }
 
 export function createInitialState(): LedgerState {
@@ -61,6 +79,7 @@ export function createInitialState(): LedgerState {
     dailyNotes: {},
     diaryEntries: {},
     schedules: [],
+    recurringRules: [],
     aiReviews: {},
     aiConfig: DEFAULT_AI_CONFIG,
     pet: createDefaultPetState(),
@@ -68,6 +87,7 @@ export function createInitialState(): LedgerState {
     merchantMappings: DEFAULT_MERCHANT_MAPPINGS,
     settings: {
       ...DEFAULT_SETTINGS,
+      primaryCurrency: 'CNY',
       deviceId: devId,
       activeBookId: PERSONAL_BOOK_ID,
     },
@@ -229,9 +249,183 @@ export function generateDemoTransactions(): Transaction[] {
   }));
 }
 
+function dateKeyDaysAgo(daysAgo: number): string {
+  const d = new Date(Date.now() - daysAgo * 86400_000);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * 生成 4 篇附带离线手绘治愈插图的体验手绘日记（覆盖晴/雨/晚霞/星夜与 1图/2图拍立得配文）
+ */
+export function generateDemoDiaryEntries(): Record<string, DiaryEntry> {
+  const now = Date.now();
+  const list: DiaryEntry[] = [
+    {
+      id: `demo_diary_0`,
+      dateKey: dateKeyDaysAgo(0),
+      title: '阳光拿铁与早起的小确幸',
+      content:
+        '早上比平时多留了二十分钟，坐在窗边慢慢喝完一杯热拿铁，顺手翻了翻这周的记账曲线。\n原来生活里那些小小的好心情，大多藏在不慌不忙的早晨和热乎乎的羊角包里。今天也在认真攒钱，加油呀！',
+      weather: 'sunny',
+      paperStyle: 'sunny',
+      customPaperLocked: false,
+      fontStyle: 'pencil',
+      mood: 'great',
+      tags: ['小确幸', '咖啡奶茶', '早起'],
+      images: [
+        {
+          id: 'demo_pic_coffee',
+          dataUrl: './demo-photos/morning-coffee.jpg',
+          caption: '阳光正好，拿铁半糖刚刚好',
+        },
+      ],
+      createdAt: now - 3600_000,
+      updatedAt: now - 3600_000,
+    },
+    {
+      id: `demo_diary_2`,
+      dateKey: dateKeyDaysAgo(2),
+      title: '听雨喝茶的慢节奏傍晚',
+      content:
+        '傍晚下起一阵细细的小雨，街灯在湿漉漉的窗玻璃外面晕开一圈圈暖黄。\n泡了一杯热茶坐在小台灯边，把零碎的花销顺手归类整理好。不赶时间、不刷手机的安静半小时，比什么都治愈。',
+      weather: 'rainy',
+      paperStyle: 'rainy',
+      customPaperLocked: false,
+      fontStyle: 'pencil',
+      mood: 'cozy',
+      tags: ['治愈瞬间', '雨天', '独处'],
+      images: [
+        {
+          id: 'demo_pic_rainy',
+          dataUrl: './demo-photos/rainy-window.jpg',
+          caption: '窗外细雨，窗内一盏暖黄小灯',
+        },
+      ],
+      createdAt: now - 2 * 86400_000,
+      updatedAt: now - 2 * 86400_000,
+    },
+    {
+      id: `demo_diary_4`,
+      dateKey: dateKeyDaysAgo(4),
+      title: '和小时一起追一场橘子海日落',
+      content:
+        '下班绕路去了河边步道，刚好赶上整片天空被染成橘子汽水一样的晚霞。\n风轻轻吹过草坪上的小白花，回家还给小柴「小时」喂了肉骨头，觉得普通的一天也闪闪发光起来。',
+      weather: 'cloudy',
+      paperStyle: 'sunset',
+      customPaperLocked: true,
+      fontStyle: 'pencil',
+      mood: 'healing',
+      tags: ['治愈瞬间', '散步', '小确幸'],
+      images: [
+        {
+          id: 'demo_pic_sunset',
+          dataUrl: './demo-photos/sunset-shiba.jpg',
+          caption: '橘子海晚霞和小柴都是满分温柔',
+        },
+      ],
+      createdAt: now - 4 * 86400_000,
+      updatedAt: now - 4 * 86400_000,
+    },
+    {
+      id: `demo_diary_6`,
+      dateKey: dateKeyDaysAgo(6),
+      title: '一周复盘：把日子过得有条有理',
+      content:
+        '把这周零散的咖啡、外卖和电费都梳理了一遍，发现少点两次冲动下单竟然多省出一百多块！\n把省下来的钱放进心愿单，顺便贴两张这周最喜欢的画留个纪念，点右上角彩印试试看还能印出精装封面和目录呢。',
+      weather: 'night',
+      paperStyle: 'night',
+      customPaperLocked: false,
+      fontStyle: 'pencil',
+      mood: 'night_muse',
+      tags: ['攒钱', '自律', '复盘'],
+      images: [
+        {
+          id: 'demo_pic_pair_1',
+          dataUrl: './demo-photos/morning-coffee.jpg',
+          caption: '认真记账的每个清晨',
+        },
+        {
+          id: 'demo_pic_pair_2',
+          dataUrl: './demo-photos/sunset-shiba.jpg',
+          caption: '努力生活，也别忘看日落',
+        },
+      ],
+      createdAt: now - 6 * 86400_000,
+      updatedAt: now - 6 * 86400_000,
+    },
+  ];
+  const map: Record<string, DiaryEntry> = {};
+  list.forEach((e) => {
+    map[e.dateKey] = e;
+  });
+  return map;
+}
+
+export function generateDemoDailyNotes(): Record<string, DailyReviewNote> {
+  const now = Date.now();
+  const d0 = dateKeyDaysAgo(0);
+  const d1 = dateKeyDaysAgo(1);
+  return {
+    [d0]: {
+      dateKey: d0,
+      mood: 'great',
+      reflection: '今天午餐和下午茶都控制在预算内，还收到一笔退款，开心！',
+      updatedAt: now,
+    },
+    [d1]: {
+      dateKey: d1,
+      mood: 'steady',
+      reflection: '盒马买了新鲜水果和青菜自己做饭，省钱又健康。',
+      updatedAt: now - 86400_000,
+    },
+  };
+}
+
+export function generateDemoSchedules(): ScheduleItem[] {
+  const now = Date.now();
+  const today = dateKeyDaysAgo(0);
+  const tomorrow = dateKeyDaysAgo(-1);
+  return [
+    {
+      id: `demo_sched_1_${now}`,
+      dateKey: today,
+      timeStr: '20:30',
+      title: '核对今日账单并喂小柴「小时」',
+      note: '顺手记录一页手绘日记',
+      category: 'finance',
+      completed: false,
+      remindMode: 'notify',
+      remindBeforeMinutes: 10,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: `demo_sched_2_${now}`,
+      dateKey: tomorrow,
+      timeStr: '09:30',
+      title: '检查本月水电燃气账单',
+      note: '提醒提前缴费避免滞纳金',
+      category: 'life',
+      completed: false,
+      remindMode: 'none',
+      remindBeforeMinutes: 0,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+let liteMirrorTimer: number | null = null;
+let lastLiteMirrorAt = 0;
+
 function openDB(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -240,12 +434,50 @@ function openDB(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_NAME);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          cachedDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedDbPromise = null;
       resolve(null);
     }
   });
+  return cachedDbPromise;
+}
+
+function writeLiteLocalStorageMirror(lsKey: string, state: LedgerState): void {
+  try {
+    // 始终剥离高分辨率日记图片 Base64，彻底避免主线程同步序列化数 MB JSON 引发掉帧卡顿！
+    const liteDiaryEntries: LedgerState['diaryEntries'] = {};
+    Object.entries(state.diaryEntries || {}).forEach(([k, entry]) => {
+      liteDiaryEntries[k] = entry.images?.length
+        ? {
+            ...entry,
+            images: entry.images.map((img) => ({
+              ...img,
+              dataUrl: img.dataUrl.startsWith('data:') ? '' : img.dataUrl,
+            })),
+          }
+        : entry;
+    });
+    const liteSnapshot = {
+      ...state,
+      diaryEntries: liteDiaryEntries,
+      demoBackupSnapshot: null,
+    };
+    localStorage.setItem(lsKey, JSON.stringify(liteSnapshot));
+    lastLiteMirrorAt = Date.now();
+  } catch {
+    // ignore quota error (IndexedDB 已完整落盘)
+  }
 }
 
 function mergeListById<T extends { id: string }>(existing: T[] | undefined, defaults: T[]): T[] {
@@ -320,6 +552,7 @@ function mergeWithDefaults(partial: Partial<LedgerState> | null): LedgerState {
     diaryEntries:
       partial.diaryEntries && typeof partial.diaryEntries === 'object' ? partial.diaryEntries : {},
     schedules: Array.isArray(partial.schedules) ? partial.schedules : [],
+    recurringRules: Array.isArray(partial.recurringRules) ? partial.recurringRules : [],
     aiReviews: partial.aiReviews && typeof partial.aiReviews === 'object' ? partial.aiReviews : {},
     aiConfig: {
       ...base.aiConfig,
@@ -350,24 +583,26 @@ function mergeWithDefaults(partial: Partial<LedgerState> | null): LedgerState {
         ? partial.merchantMappings
         : base.merchantMappings,
     settings: mergedSettings,
+    demoBackupSnapshot: partial.demoBackupSnapshot || null,
   };
 }
 
-export async function loadLedgerState(): Promise<LedgerState> {
+export async function loadLedgerState(profileId = DEFAULT_PROFILE_ID): Promise<LedgerState> {
+  const { idbKey, lsKey } = resolveStorageKeys(profileId);
   const db = await openDB();
   if (db) {
     try {
       const fromIdb = await new Promise<Partial<LedgerState> | null>((resolve) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
-        const req = store.get(STATE_RECORD_KEY);
+        const req = store.get(idbKey);
         req.onsuccess = () => resolve((req.result as Partial<LedgerState>) || null);
         req.onerror = () => resolve(null);
       });
       if (fromIdb) {
         const merged = mergeWithDefaults(fromIdb);
         if (!fromIdb.schemaVersion || fromIdb.schemaVersion < CURRENT_SCHEMA_VERSION) {
-          await saveLedgerState(merged);
+          await saveLedgerState(merged, profileId);
         }
         return merged;
       }
@@ -377,12 +612,12 @@ export async function loadLedgerState(): Promise<LedgerState> {
   }
 
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(lsKey);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<LedgerState>;
       const merged = mergeWithDefaults(parsed);
       if (!parsed.schemaVersion || parsed.schemaVersion < CURRENT_SCHEMA_VERSION) {
-        await saveLedgerState(merged);
+        await saveLedgerState(merged, profileId);
       }
       return merged;
     }
@@ -391,19 +626,27 @@ export async function loadLedgerState(): Promise<LedgerState> {
   }
 
   const initial = createInitialState();
-  initial.transactions = generateDemoTransactions();
-  await saveLedgerState(initial);
+  // 仅首次冷启动默认空间时填充体验流水；新建家庭独立账号空间直接给干净空白账本！
+  if (profileId === DEFAULT_PROFILE_ID) {
+    initial.transactions = generateDemoTransactions();
+  }
+  await saveLedgerState(initial, profileId);
   return initial;
 }
 
-export async function saveLedgerState(state: LedgerState): Promise<void> {
-  // 优先落盘到支持数百 MB 的 IndexedDB（完整无损保存手绘日记含本地照片）
+export async function saveLedgerState(
+  state: LedgerState,
+  profileId = DEFAULT_PROFILE_ID,
+  flushSync = false
+): Promise<void> {
+  const { idbKey, lsKey } = resolveStorageKeys(profileId);
+  // 优先异步落盘到支持数百 MB 的 IndexedDB（完整无损保存手绘日记含本地照片，零阻塞主线程渲染！）
   const db = await openDB();
   if (db) {
     await new Promise<void>((resolve) => {
       try {
         const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(state, STATE_RECORD_KEY);
+        tx.objectStore(STORE_NAME).put(state, idbKey);
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       } catch {
@@ -412,22 +655,52 @@ export async function saveLedgerState(state: LedgerState): Promise<void> {
     });
   }
 
-  // localStorage 同步镜像：若因多张高分日记照片超出 5MB 配额，自动降级剥离照片 Base64 保持账单/文字镜像新鲜
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    try {
-      const liteDiaryEntries: LedgerState['diaryEntries'] = {};
-      Object.entries(state.diaryEntries || {}).forEach(([k, entry]) => {
-        liteDiaryEntries[k] = { ...entry, images: [] };
-      });
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ ...state, diaryEntries: liteDiaryEntries })
-      );
-    } catch {
-      // ignore quota error
+  // localStorage 仅作轻量降级镜像：切后台 flush 时立即写，日常交互在空闲时每 5 秒最多写一次且剥离图片 Base64，根治主线程偶发卡顿！
+  if (flushSync || !db) {
+    if (liteMirrorTimer) {
+      window.clearTimeout(liteMirrorTimer);
+      liteMirrorTimer = null;
     }
+    writeLiteLocalStorageMirror(lsKey, state);
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastLiteMirrorAt >= 5000) {
+    if (liteMirrorTimer) window.clearTimeout(liteMirrorTimer);
+    liteMirrorTimer = window.setTimeout(() => {
+      liteMirrorTimer = null;
+      const run = () => writeLiteLocalStorageMirror(lsKey, state);
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
+      if (typeof ric === 'function') {
+        ric(run, { timeout: 1500 });
+      } else {
+        run();
+      }
+    }, 800);
+  }
+}
+
+export async function purgeProfileLedgerState(profileId: string): Promise<void> {
+  if (!profileId || profileId === DEFAULT_PROFILE_ID) return;
+  const { idbKey, lsKey } = resolveStorageKeys(profileId);
+  const db = await openDB();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(idbKey);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+  try {
+    localStorage.removeItem(lsKey);
+  } catch {
+    // ignore
   }
 }
 
@@ -442,6 +715,7 @@ export function buildBackupPayload(state: LedgerState): LedgerBackupData {
     dailyNotes: state.dailyNotes,
     diaryEntries: state.diaryEntries,
     schedules: state.schedules,
+    recurringRules: state.recurringRules,
     aiReviews: state.aiReviews,
     aiConfig: state.aiConfig,
     pet: state.pet,

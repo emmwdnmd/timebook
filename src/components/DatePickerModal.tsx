@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowRight, X } from 'lucide-react';
 import { DailyReviewNote, SavedAiReview, ScheduleItem, Transaction } from '../types/ledger';
 import { HolidayCalendar } from './HolidayCalendar';
@@ -113,7 +114,7 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
     setViewMonth(e.getMonth() + 1);
   };
 
-  return (
+  return createPortal(
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         <div
@@ -248,6 +249,7 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

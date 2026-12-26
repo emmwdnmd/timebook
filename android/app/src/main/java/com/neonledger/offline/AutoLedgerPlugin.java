@@ -839,6 +839,28 @@ public class AutoLedgerPlugin extends Plugin {
     }
 
     /**
+     * 使用系统外部浏览器/下载器打开链接（用于下载新版 APK 或外链，绕过 WebView target=_blank 限制）
+     */
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (TextUtils.isEmpty(url)) {
+            call.reject("链接不能为空");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("opened", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("打开外部链接失败：" + e.getMessage());
+        }
+    }
+
+    /**
      * 原生 HTTPS GET（用于检查 GitHub Releases 更新等，绕过 WebView CORS）
      */
     @PluginMethod
@@ -950,6 +972,7 @@ public class AutoLedgerPlugin extends Plugin {
     public void printDiaryImages(PluginCall call) {
         final JSArray arr = call.getArray("imagesBase64");
         final String jobName = call.getString("jobName", "时光记本·手绘日记");
+        final String paperSize = call.getString("paperSize", "A4");
         if (arr == null || arr.length() == 0) {
             call.reject("没有可打印的日记页");
             return;
@@ -969,6 +992,17 @@ public class AutoLedgerPlugin extends Plugin {
             return;
         }
 
+        final PrintAttributes.MediaSize resolvedMediaSize;
+        if ("A5".equalsIgnoreCase(paperSize)) {
+            resolvedMediaSize = PrintAttributes.MediaSize.ISO_A5;
+        } else if ("B5".equalsIgnoreCase(paperSize)) {
+            resolvedMediaSize = PrintAttributes.MediaSize.JIS_B5;
+        } else if ("A6".equalsIgnoreCase(paperSize)) {
+            resolvedMediaSize = PrintAttributes.MediaSize.ISO_A6;
+        } else {
+            resolvedMediaSize = PrintAttributes.MediaSize.ISO_A4;
+        }
+
         getActivity().runOnUiThread(() -> {
             try {
                 PrintManager pm = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
@@ -978,7 +1012,7 @@ public class AutoLedgerPlugin extends Plugin {
                 }
                 PrintAttributes attrs = new PrintAttributes.Builder()
                         .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
-                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                        .setMediaSize(resolvedMediaSize)
                         .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                         .build();
 
@@ -1062,6 +1096,68 @@ public class AutoLedgerPlugin extends Plugin {
                 call.reject("调起彩印服务失败：" + e.getMessage());
             }
         });
+    }
+
+    /**
+     * 将导出的 CSV / Excel / Markdown / JSON / TXT 账单文档写入手机「Download/TimeBook」目录
+     */
+    @PluginMethod
+    public void saveDocumentToDownloads(PluginCall call) {
+        String fileName = call.getString("fileName", "时光记本_账单导出.csv");
+        String contentBase64 = call.getString("contentBase64", "");
+        String mimeType = call.getString("mimeType", "text/csv");
+        if (TextUtils.isEmpty(contentBase64)) {
+            call.reject("导出内容为空");
+            return;
+        }
+        try {
+            byte[] data = Base64.decode(contentBase64, Base64.DEFAULT);
+            Context ctx = getContext();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/TimeBook");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                android.net.Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    call.reject("无法创建下载文件");
+                    return;
+                }
+                try (java.io.OutputStream os = ctx.getContentResolver().openOutputStream(uri)) {
+                    if (os != null) {
+                        os.write(data);
+                        os.flush();
+                    }
+                }
+                values.clear();
+                values.put(MediaStore.Downloads.IS_PENDING, 0);
+                ctx.getContentResolver().update(uri, values, null, null);
+
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("path", "Download/TimeBook/" + fileName);
+                call.resolve(ret);
+            } else {
+                java.io.File dir = new java.io.File(
+                        android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                        "TimeBook"
+                );
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File out = new java.io.File(dir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    fos.write(data);
+                    fos.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("path", out.getAbsolutePath());
+                call.resolve(ret);
+            }
+        } catch (Exception e) {
+            call.reject("保存导出文件失败：" + e.getMessage());
+        }
     }
 
     private boolean hasSmsPermission(Context ctx) {

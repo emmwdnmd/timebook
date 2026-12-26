@@ -49,13 +49,20 @@ interface AutoLedgerPluginInterface {
     url: string;
     timeoutMs?: number;
   }): Promise<{ status: number; body: string }>;
+  openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
   saveImageToGallery(options: {
     base64Data: string;
     fileName: string;
   }): Promise<{ saved: boolean; path?: string }>;
+  saveDocumentToDownloads(options: {
+    fileName: string;
+    contentBase64: string;
+    mimeType: string;
+  }): Promise<{ saved: boolean; path?: string }>;
   printDiaryImages(options: {
     imagesBase64: string[];
     jobName: string;
+    paperSize?: string;
   }): Promise<{ started: boolean }>;
   // 三指截屏自动识账 + 顶部审核弹窗配置 + 用户常用分类目录同步
   setCaptureConfig(options: {
@@ -456,6 +463,23 @@ export async function consumeNativeLanIncomingSync(): Promise<
   }
 }
 
+export async function openExternalUrlNative(url: string): Promise<boolean> {
+  if (!url) return false;
+  if (isAndroidNative()) {
+    try {
+      const res = await AutoLedger.openExternalUrl({ url });
+      return Boolean(res?.opened);
+    } catch {
+      // fallback below
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
+}
+
 export async function nativeHttpGetText(
   url: string,
   timeoutMs = 15_000
@@ -488,12 +512,47 @@ export async function saveImageToGalleryNative(
   return { saved: true, path: fileName };
 }
 
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+export async function saveDocumentFileNative(
+  fileName: string,
+  content: string,
+  mimeType = 'text/csv;charset=utf-8'
+): Promise<{ saved: boolean; path?: string }> {
+  if (isAndroidNative()) {
+    return AutoLedger.saveDocumentToDownloads({
+      fileName,
+      contentBase64: utf8ToBase64(content),
+      mimeType: mimeType.split(';')[0] || 'text/plain',
+    });
+  }
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { saved: true, path: fileName };
+}
+
 export async function printDiaryImagesNative(
   imagesBase64: string[],
-  jobName = '时光记本·手绘日记'
+  jobName = '时光记本·手绘日记',
+  paperSize: 'A4' | 'B5' | 'A5' | 'A6' = 'A4'
 ): Promise<boolean> {
   if (isAndroidNative()) {
-    const res = await AutoLedger.printDiaryImages({ imagesBase64, jobName });
+    const res = await AutoLedger.printDiaryImages({ imagesBase64, jobName, paperSize });
     return Boolean(res?.started);
   }
   return false;

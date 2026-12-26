@@ -1231,24 +1231,404 @@ export async function exportDiaryPageImage(
   return { ...lastRes, count: pages.length };
 }
 
-export async function printDiaryPagesColor(
+export type DiaryPrintPaperSize = 'A4' | 'B5' | 'A5' | 'A6';
+
+export interface DiaryPaperSizeSpec {
+  id: DiaryPrintPaperSize;
+  label: string;
+  desc: string;
+  widthMm: number;
+  heightMm: number;
+  cssPageSize: string;
+  canvasW: number;
+  canvasH: number;
+}
+
+export const DIARY_PRINT_PAPER_SIZES: DiaryPaperSizeSpec[] = [
+  {
+    id: 'A4',
+    label: 'A4 经典大幅',
+    desc: '210 × 297 mm · 适合彩印装订成册',
+    widthMm: 210,
+    heightMm: 297,
+    cssPageSize: '210mm 297mm',
+    canvasW: 1240,
+    canvasH: 1754,
+  },
+  {
+    id: 'B5',
+    label: 'B5 手账黄金',
+    desc: '176 × 250 mm · 校园/手账经典尺寸',
+    widthMm: 176,
+    heightMm: 250,
+    cssPageSize: '176mm 250mm',
+    canvasW: 1240,
+    canvasH: 1761,
+  },
+  {
+    id: 'A5',
+    label: 'A5 便携日记本',
+    desc: '148 × 210 mm · 随身实体手账本大小',
+    widthMm: 148,
+    heightMm: 210,
+    cssPageSize: '148mm 210mm',
+    canvasW: 1240,
+    canvasH: 1759,
+  },
+  {
+    id: 'A6',
+    label: 'A6 口袋绘本',
+    desc: '105 × 148 mm · 精致明信片/口袋本',
+    widthMm: 105,
+    heightMm: 148,
+    cssPageSize: '105mm 148mm',
+    canvasW: 1240,
+    canvasH: 1748,
+  },
+];
+
+export function resolvePrintPaperSpec(paperSize?: DiaryPrintPaperSize): DiaryPaperSizeSpec {
+  return (
+    DIARY_PRINT_PAPER_SIZES.find((s) => s.id === paperSize) || DIARY_PRINT_PAPER_SIZES[0]
+  );
+}
+
+export interface DiaryPrintOptions {
+  paperSize?: DiaryPrintPaperSize;
+  includeCover?: boolean;
+  includeToc?: boolean;
+  bookTitle?: string;
+}
+
+/**
+ * 渲染精装手绘封面彩印页（PNG DataURL）：
+ * 完整保留童话水彩底图与中央沙漏花环，叠加精致双线鎏金书名牌与珍藏页数日期印章！
+ */
+export async function renderDiaryCoverToPrintDataUrl(
   entries: DiaryEntry[],
-  jobName = '时光记本·手绘日记'
-): Promise<boolean> {
-  if (entries.length === 0) return false;
-  const rendered: string[] = [];
-  for (let i = 0; i < entries.length; i++) {
-    const entryPages = await renderDiaryPagesToPrintDataUrls(entries[i], i + 1);
-    rendered.push(...entryPages);
+  options: {
+    paperSize?: DiaryPrintPaperSize;
+    fontStyle?: DiaryFontId;
+    bookTitle?: string;
+  } = {}
+): Promise<string> {
+  const spec = resolvePrintPaperSpec(options.paperSize);
+  const W = spec.canvasW;
+  const H = spec.canvasH;
+  await ensureDiaryFontLoaded(options.fontStyle);
+  const fontMeta = resolveDiaryFontMeta(options.fontStyle);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法初始化封面彩印画布');
+
+  ctx.fillStyle = '#FDF8EE';
+  ctx.fillRect(0, 0, W, H);
+
+  const coverImg = await loadImageSafe(DIARY_COVER_URL);
+  if (coverImg) {
+    const scale = Math.max(W / coverImg.width, H / coverImg.height);
+    const dw = coverImg.width * scale;
+    const dh = coverImg.height * scale;
+    ctx.drawImage(coverImg, (W - dw) * 0.5, (H - dh) * 0.5, dw, dh);
   }
 
-  const startedNative = await printDiaryImagesNative(rendered, jobName);
-  if (startedNative) return true;
+  // 顶部精装烫金手账书名牌（避开中央沙漏花环与底部草地小屋）
+  const plateW = 740;
+  const plateH = 264;
+  const plateX = (W - plateW) * 0.5;
+  const plateY = 174;
+
+  ctx.save();
+  drawRoundedRectPath(ctx, plateX, plateY, plateW, plateH, 34);
+  ctx.fillStyle = 'rgba(255, 252, 244, 0.88)';
+  ctx.shadowColor = 'rgba(116, 78, 36, 0.16)';
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 10;
+  ctx.fill();
+  ctx.restore();
+
+  // 双层鎏金装饰框线
+  ctx.save();
+  drawRoundedRectPath(ctx, plateX + 10, plateY + 10, plateW - 20, plateH - 20, 26);
+  ctx.strokeStyle = '#D5A65A';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  drawRoundedRectPath(ctx, plateX + 20, plateY + 20, plateW - 40, plateH - 40, 20);
+  ctx.strokeStyle = 'rgba(209, 158, 76, 0.55)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([7, 5]);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#B07B3C';
+  ctx.font = `700 22px "PingFang SC", "Microsoft YaHei", sans-serif`;
+  ctx.fillText('✦   T I M E B O O K  ·  M E M O R Y   ✦', W * 0.5, plateY + 72);
+
+  ctx.fillStyle = '#4B3219';
+  ctx.font = `bold 74px ${fontMeta.canvasFontFamily}`;
+  ctx.fillText((options.bookTitle || '时光日记册').slice(0, 10), W * 0.5, plateY + 162);
+
+  ctx.fillStyle = '#8A6B49';
+  ctx.font = `500 26px ${fontMeta.canvasFontFamily}`;
+  ctx.fillText('把每一天的心情与烟火画成一页书', W * 0.5, plateY + 216);
+
+  // 底部草地小屋上方：珍藏总篇数 + 时间跨度鎏金印章徽章
+  const sortedDates = [...entries]
+    .map((e) => e.dateKey)
+    .filter(Boolean)
+    .sort();
+  const rangeStr =
+    sortedDates.length >= 2
+      ? `${sortedDates[0].replace(/-/g, '.')} — ${sortedDates[sortedDates.length - 1].replace(/-/g, '.')}`
+      : sortedDates[0]
+      ? sortedDates[0].replace(/-/g, '.')
+      : new Date().toISOString().slice(0, 10).replace(/-/g, '.');
+
+  const badgeW = 620;
+  const badgeH = 92;
+  const badgeX = (W - badgeW) * 0.5;
+  const badgeY = H - 354;
+
+  ctx.save();
+  drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 46);
+  ctx.fillStyle = 'rgba(255, 252, 245, 0.90)';
+  ctx.shadowColor = 'rgba(104, 72, 36, 0.14)';
+  ctx.shadowBlur = 20;
+  ctx.shadowOffsetY = 6;
+  ctx.fill();
+  ctx.strokeStyle = '#DFBF89';
+  ctx.lineWidth = 2.4;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#5E4020';
+  ctx.font = `bold 28px ${fontMeta.canvasFontFamily}`;
+  ctx.fillText(`✦ 珍藏 ${entries.length} 篇水彩记忆 ✦`, W * 0.5, badgeY + 42);
+  ctx.fillStyle = '#8F714F';
+  ctx.font = `600 21px "PingFang SC", "Microsoft YaHei", sans-serif`;
+  ctx.fillText(`${rangeStr}  ·  ${spec.id} 精装印制`, W * 0.5, badgeY + 74);
+
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * 渲染精装手绘目录页（自动按每页 13 篇分页，附页码圆章、日期、天气/节日与点线引索）
+ */
+export async function renderDiaryTocToPrintDataUrls(
+  entries: DiaryEntry[],
+  options: {
+    paperSize?: DiaryPrintPaperSize;
+    fontStyle?: DiaryFontId;
+    bookTitle?: string;
+    pageOffsetMap?: number[]; // 每篇日记对应的起始正文页码（默认 1..N）
+  } = {}
+): Promise<string[]> {
+  if (entries.length === 0) return [];
+  const spec = resolvePrintPaperSpec(options.paperSize);
+  const W = spec.canvasW;
+  const H = spec.canvasH;
+  await ensureDiaryFontLoaded(options.fontStyle);
+  const fontMeta = resolveDiaryFontMeta(options.fontStyle);
+  const paperMeta = DIARY_PAPER_META.sunny;
+  const moodMeta = DIARY_MOOD_MAP.steady;
+  const bgImg = await loadImageSafe(paperMeta.paperUrl);
+
+  const perPage = 13;
+  const totalTocPages = Math.max(1, Math.ceil(entries.length / perPage));
+  const out: string[] = [];
+
+  for (let p = 0; p < totalTocPages; p++) {
+    const slice = entries.slice(p * perPage, (p + 1) * perPage);
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) continue;
+
+    const { cardX, cardY, cardW, cardH } = drawPaperShell(ctx, W, H, bgImg, paperMeta, moodMeta);
+    const left = cardX + 64;
+    const right = cardX + cardW - 64;
+    const innerW = right - left;
+
+    // 目录标题头部
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#B07B3C';
+    ctx.font = `700 20px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.fillText('—  C O N T E N T S  —', W * 0.5, cardY + 92);
+
+    ctx.fillStyle = '#4B3219';
+    ctx.font = `bold 52px ${fontMeta.canvasFontFamily}`;
+    ctx.fillText('目   录', W * 0.5, cardY + 154);
+
+    ctx.fillStyle = '#8B7359';
+    ctx.font = `500 22px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    const sub =
+      totalTocPages > 1
+        ? `${options.bookTitle || '时光日记册'} · 共收录 ${entries.length} 篇（第 ${p + 1}/${totalTocPages} 页）`
+        : `${options.bookTitle || '时光日记册'} · 共收录 ${entries.length} 篇水彩日记`;
+    ctx.fillText(sub, W * 0.5, cardY + 194);
+
+    // 优雅装饰分割线
+    ctx.save();
+    ctx.strokeStyle = 'rgba(194, 134, 62, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(left + 40, cardY + 224);
+    ctx.lineTo(right - 40, cardY + 224);
+    ctx.stroke();
+    ctx.restore();
+
+    // 目录条目逐行绘制
+    const rowStartY = cardY + 292;
+    const rowH = 88;
+    slice.forEach((entry, localIdx) => {
+      const globalIdx = p * perPage + localIdx;
+      const y = rowStartY + localIdx * rowH;
+      const pageNum = options.pageOffsetMap?.[globalIdx] ?? globalIdx + 1;
+      const ePaper = resolvePaperMeta(entry.paperStyle, entry.weather);
+      const eMood = getMoodMeta(entry.mood);
+      const holiday = getHolidayInfo(entry.dateKey);
+
+      // 左侧序号圆章
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(left + 26, y - 8, 22, 0, Math.PI * 2);
+      ctx.fillStyle = `${ePaper.accent}1C`;
+      ctx.fill();
+      ctx.strokeStyle = ePaper.accent;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = ePaper.accent;
+      ctx.font = `bold 20px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.fillText(String(globalIdx + 1).padStart(2, '0'), left + 26, y - 1);
+
+      // 日记标题
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#3B2D1F';
+      ctx.font = `bold 29px ${fontMeta.canvasFontFamily}`;
+      const rawTitle = (entry.title || `${entry.dateKey} 手绘日记`).trim();
+      const titleDisplay = rawTitle.length > 18 ? `${rawTitle.slice(0, 18)}…` : rawTitle;
+      ctx.fillText(titleDisplay, left + 64, y - 10);
+
+      // 副行：日期 + 天气/心情 + 节日 + 插图数
+      ctx.fillStyle = '#87725B';
+      ctx.font = `500 19px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const metaParts = [
+        entry.dateKey,
+        `${ePaper.shortLabel}纸`,
+        eMood.shortLabel,
+        holiday ? holiday.shortName : '',
+        entry.images && entry.images.length > 0 ? `${entry.images.length}图` : '',
+      ].filter(Boolean);
+      ctx.fillText(metaParts.join(' · '), left + 64, y + 22);
+
+      // 右侧页码
+      const pageTag = `P.${String(pageNum).padStart(2, '0')}`;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = ePaper.accent;
+      ctx.font = `bold 26px "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.fillText(pageTag, right, y - 8);
+
+      // 标题右侧到页码左侧的点线引索
+      const titleW = ctx.measureText(titleDisplay).width;
+      const dotStart = Math.min(right - 130, left + 64 + Math.min(titleW, innerW - 220) + 20);
+      const dotEnd = right - 92;
+      if (dotEnd > dotStart + 24) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(166, 138, 102, 0.42)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 8]);
+        ctx.beginPath();
+        ctx.moveTo(dotStart, y - 16);
+        ctx.lineTo(dotEnd, y - 16);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 柔和底部分隔虚线
+      if (localIdx < slice.length - 1) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(176, 150, 118, 0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(left + 64, y + 38);
+        ctx.lineTo(right, y + 38);
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+
+    // 页脚落款
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#947F68';
+    ctx.font = `600 21px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.fillText(`✦ 时光记本 · 目录 (${spec.id}) ✦`, W * 0.5, cardY + cardH - 46);
+
+    out.push(canvas.toDataURL('image/png'));
+  }
+
+  return out;
+}
+
+export async function printDiaryPagesColor(
+  entries: DiaryEntry[],
+  jobName = '时光记本·手绘日记',
+  options: DiaryPrintOptions = {}
+): Promise<{ started: boolean; totalPages: number }> {
+  if (entries.length === 0) return { started: false, totalPages: 0 };
+  const paperSize: DiaryPrintPaperSize = options.paperSize || 'A4';
+  const spec = resolvePrintPaperSpec(paperSize);
+  const includeCover = Boolean(options.includeCover);
+  const includeToc = Boolean(options.includeToc);
+  const defaultFont = entries[0]?.fontStyle;
+
+  // 先渲染所有正文页，顺便统计每篇日记真实的起始页码（精准应对超长图文续页！）
+  const bodyPages: string[] = [];
+  const pageOffsetMap: number[] = [];
+  let runningPageNum = 1;
+  for (let i = 0; i < entries.length; i++) {
+    pageOffsetMap.push(runningPageNum);
+    const entryPages = await renderDiaryPagesToPrintDataUrls(entries[i], runningPageNum);
+    bodyPages.push(...entryPages);
+    runningPageNum += entryPages.length;
+  }
+
+  const rendered: string[] = [];
+  if (includeCover) {
+    const coverDataUrl = await renderDiaryCoverToPrintDataUrl(entries, {
+      paperSize,
+      fontStyle: defaultFont,
+      bookTitle: options.bookTitle,
+    });
+    rendered.push(coverDataUrl);
+  }
+  if (includeToc) {
+    const tocPages = await renderDiaryTocToPrintDataUrls(entries, {
+      paperSize,
+      fontStyle: defaultFont,
+      bookTitle: options.bookTitle,
+      pageOffsetMap,
+    });
+    rendered.push(...tocPages);
+  }
+  rendered.push(...bodyPages);
+
+  const startedNative = await printDiaryImagesNative(rendered, jobName, paperSize);
+  if (startedNative) return { started: true, totalPages: rendered.length };
 
   const win = window.open('', '_blank');
   if (!win) {
     await saveImageToGalleryNative(rendered[0], `${jobName}.png`);
-    return true;
+    return { started: true, totalPages: rendered.length };
   }
   const imgsHtml = rendered
     .map((src) => `<div class="page"><img src="${src}" alt="diary page" /></div>`)
@@ -1257,11 +1637,11 @@ export async function printDiaryPagesColor(
 <html>
 <head>
 <meta charset="utf-8" />
-<title>${jobName}</title>
+<title>${jobName} (${spec.id})</title>
 <style>
-  @page { size: A4 portrait; margin: 0; }
+  @page { size: ${spec.cssPageSize}; margin: 0; }
   html, body { margin: 0; padding: 0; background: #f3efe8; }
-  .page { width: 210mm; height: 297mm; page-break-after: always; display: flex; align-items: center; justify-content: center; margin: 0 auto; }
+  .page { width: ${spec.widthMm}mm; height: ${spec.heightMm}mm; page-break-after: always; display: flex; align-items: center; justify-content: center; margin: 0 auto; }
   .page:last-child { page-break-after: auto; }
   img { width: 100%; height: 100%; object-fit: contain; display: block; }
   @media print { html, body { background: #fff; } }
@@ -1272,5 +1652,5 @@ export async function printDiaryPagesColor(
 </body>
 </html>`);
   win.document.close();
-  return true;
+  return { started: true, totalPages: rendered.length };
 }
