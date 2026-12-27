@@ -453,6 +453,51 @@ function openDB(): Promise<IDBDatabase | null> {
   return cachedDbPromise;
 }
 
+export async function idbReadRecord<T>(key: string): Promise<T | null> {
+  const db = await openDB();
+  if (!db) return null;
+  return new Promise<T | null>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function idbWriteRecord<T>(key: string, value: T): Promise<boolean> {
+  const db = await openDB();
+  if (!db) return false;
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export async function idbDeleteRecord(key: string): Promise<void> {
+  const db = await openDB();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 function writeLiteLocalStorageMirror(lsKey: string, state: LedgerState): void {
   try {
     // 始终剥离高分辨率日记图片 Base64，彻底避免主线程同步序列化数 MB JSON 引发掉帧卡顿！

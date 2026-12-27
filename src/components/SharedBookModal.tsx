@@ -55,7 +55,7 @@ interface SharedBookModalProps {
   onSelectBook: (bookId: string) => void;
   onCreateBook: (book: LedgerBook) => void;
   onJoinBook: (book: LedgerBook) => void;
-  onDeleteBook: (bookId: string) => void;
+  onDeleteBook: (bookId: string, alsoDeleteFromBackup?: boolean) => void;
   onUpdateNickname: (nickname: string) => void;
   onMergeSyncedTransactions: (
     bookId: string,
@@ -387,15 +387,17 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
     }
   };
 
-  return createPortal(
-    <div
-      className="sheet-backdrop"
-      style={{ zIndex: 85 }}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClose();
-      }}
-    >
+  return (
+    <>
+      {createPortal(
+        <div
+          className="sheet-backdrop"
+          style={{ zIndex: 85 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+        >
       <div
         className="sheet-panel"
         style={{ height: '86vh', maxHeight: '86vh' }}
@@ -983,6 +985,9 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
           )}
         </div>
       </div>
+        </div>,
+        document.body
+      )}
 
       <SafeDeleteModal
         open={Boolean(pendingDeleteBook)}
@@ -994,15 +999,19 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
         }
         description="移除后本机将不再展示该多人分组账本，请确认是否已同步或备份所需账单。"
         confirmLabel="确认移除"
+        extraCheckbox={{
+          label: '同时从每日自动备份中一并清除该账本',
+          hint: '勾选后连同每日备份里该账本的记录一块清掉；取消勾选则会暂时保留在每日备份中。',
+          defaultChecked: true,
+        }}
         onCancel={() => setPendingDeleteBook(null)}
-        onConfirm={() => {
+        onConfirm={(alsoDeleteBackup) => {
           if (pendingDeleteBook) {
-            onDeleteBook(pendingDeleteBook.id);
+            onDeleteBook(pendingDeleteBook.id, Boolean(alsoDeleteBackup));
           }
           setPendingDeleteBook(null);
         }}
       />
-    </div>,
-    document.body
+    </>
   );
 };

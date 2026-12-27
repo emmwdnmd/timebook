@@ -120,6 +120,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   userAvatar: 'preset:shiba',
   userBio: '认真记录每一天的小确幸 ✨',
   activeBookId: PERSONAL_BOOK_ID,
+  dailyBackupEnabled: true,
+  dailyBackupHour: 21,
 };
 
 export const DEFAULT_AI_CONFIG: AiConfig = {

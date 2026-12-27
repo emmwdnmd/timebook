@@ -166,8 +166,12 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
                 <input
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="请输入你的账号名"
+                  placeholder="请输入登录账号名或昵称"
                   autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="next"
                   className="flex-1 bg-transparent text-xs font-semibold outline-none"
                   style={{ color: 'var(--text-primary)' }}
                 />

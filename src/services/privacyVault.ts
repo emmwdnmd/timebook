@@ -42,6 +42,21 @@ export interface PrivacyVaultConfig {
 const VAULT_STORAGE_KEY = 'timebook_privacy_vault_v2';
 export const DEFAULT_PROFILE_ID = 'default';
 
+/**
+ * 统一账号名归一化清洗：
+ * - 自动 NFKC 全角转半角；
+ * - 去除首尾空白、零宽不可见字符，以及用户看卡片误输入的前导 `@`；
+ * - 支持中文、字母、数字与常见下划线/点/横线（最少 1 个字即可，不再拒绝单字中文账号如「妈」「爸」）。
+ */
+export function normalizeAccountUsername(raw: string): string {
+  const nfkc = typeof raw.normalize === 'function' ? raw.normalize('NFKC') : raw;
+  return nfkc
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .replace(/^@+/, '')
+    .replace(/\s+/g, '');
+}
+
 const DEFAULT_VAULT: PrivacyVaultConfig = {
   mode: 'none',
   singleLockOnResume: true,
@@ -254,17 +269,23 @@ export async function createPrivacyAccount(
     allowBiometric?: boolean;
   }
 ): Promise<{ vault: PrivacyVaultConfig; profile: PrivacyAccountProfile }> {
-  const uname = params.username.trim();
+  const uname = normalizeAccountUsername(params.username);
   const pwd = params.password.trim();
-  if (uname.length < 2) throw new Error('账号名至少 2 个字或字母');
+  if (uname.length < 1) throw new Error('请输入登录账号名（支持中文、字母或数字）');
+  if (uname.length > 20) throw new Error('账号名最多 20 个字或字符');
   if (pwd.length < 4) throw new Error('登录密码至少 4 位');
-  if (vault.profiles.some((p) => p.username.toLowerCase() === uname.toLowerCase())) {
+  if (
+    vault.profiles.some(
+      (p) => normalizeAccountUsername(p.username).toLowerCase() === uname.toLowerCase()
+    )
+  ) {
     throw new Error(`账号「${uname}」已存在，请换一个账号名`);
   }
 
   const saltHex = randomSaltHex();
   const passwordHash = await derivePasswordHash(pwd, saltHex);
-  const isFirst = vault.profiles.length === 0;
+  const hasDefault = vault.profiles.some((p) => p.id === DEFAULT_PROFILE_ID);
+  const isFirst = !hasDefault;
   const profile: PrivacyAccountProfile = {
     id: isFirst ? DEFAULT_PROFILE_ID : `usr_${Date.now()}_${randomSaltHex(3)}`,
     username: uname,
@@ -287,6 +308,57 @@ export async function createPrivacyAccount(
   };
   savePrivacyVault(next);
   return { vault: next, profile };
+}
+
+/**
+ * 修改隐私账号登录名（支持修正打错的账号名，自带归一化清洗与防重名校验）
+ */
+export function updateAccountUsername(
+  vault: PrivacyVaultConfig,
+  profileId: string,
+  newUsername: string
+): PrivacyVaultConfig {
+  const uname = normalizeAccountUsername(newUsername);
+  if (uname.length < 1) throw new Error('账号名不能为空');
+  if (uname.length > 20) throw new Error('账号名最多 20 个字或字符');
+  if (
+    vault.profiles.some(
+      (p) =>
+        p.id !== profileId &&
+        normalizeAccountUsername(p.username).toLowerCase() === uname.toLowerCase()
+    )
+  ) {
+    throw new Error(`账号「${uname}」已被其他成员占用，请换一个`);
+  }
+  const target = vault.profiles.find((p) => p.id === profileId);
+  const next: PrivacyVaultConfig = {
+    ...vault,
+    profiles: vault.profiles.map((p) => (p.id === profileId ? { ...p, username: uname } : p)),
+    lastUsername:
+      target && vault.lastUsername && vault.lastUsername.toLowerCase() === target.username.toLowerCase()
+        ? uname
+        : vault.lastUsername,
+  };
+  savePrivacyVault(next);
+  return next;
+}
+
+/**
+ * 重新启用曾关闭过的家庭多账号锁模式（无缝恢复本机已建好的全部家人空间，彻底避免退出后无法重开的死锁）
+ */
+export function reEnableMultiUserMode(vault: PrivacyVaultConfig): PrivacyVaultConfig {
+  if (vault.profiles.length === 0) return vault;
+  const next: PrivacyVaultConfig = {
+    ...vault,
+    mode: 'multi_user',
+    activeProfileId: vault.profiles.some((p) => p.id === vault.activeProfileId)
+      ? vault.activeProfileId
+      : DEFAULT_PROFILE_ID,
+    failedAttempts: 0,
+    lockoutUntilMs: 0,
+  };
+  savePrivacyVault(next);
+  return next;
 }
 
 /**
@@ -365,8 +437,20 @@ export async function authenticateMultiUserAccount(
   if (wait > 0) {
     return { ok: false, vault, error: `连续输错次数过多，请 ${wait} 秒后再试` };
   }
-  const cleanUser = username.trim().toLowerCase();
-  const target = vault.profiles.find((p) => p.username.toLowerCase() === cleanUser);
+  const cleanUser = normalizeAccountUsername(username).toLowerCase();
+  const cleanRawLower = username.trim().toLowerCase();
+  // 优先按登录账号名精准匹配（自动忽略前导 @、全角与空格）；若无精确账号命中且唯一匹配某成员昵称，也友好支持昵称登录
+  let target = vault.profiles.find(
+    (p) => normalizeAccountUsername(p.username).toLowerCase() === cleanUser
+  );
+  if (!target && cleanRawLower) {
+    const byNick = vault.profiles.filter(
+      (p) => p.displayName.trim().toLowerCase() === cleanRawLower
+    );
+    if (byNick.length === 1) {
+      target = byNick[0];
+    }
+  }
   if (target) {
     const hashed = await derivePasswordHash(password, target.saltHex);
     if (hashed === target.passwordHash) {

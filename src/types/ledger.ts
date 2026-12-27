@@ -379,6 +379,8 @@ export interface AppSettings {
   diaryFontId?: DiaryFontId; // 默认手绘日记正文字体偏好（缺省 'pencil' 铅笔手写体）
   customDiaryTags?: string[]; // 用户自定义加入的日记主题库（离线永久保存）
   diaryChapters?: DiaryChapter[]; // 手绘日记本自定义章节目录
+  dailyBackupEnabled?: boolean; // 每晚自动滚动备份开关（默认开启：新备份成功后自动清理前一晚旧备份）
+  dailyBackupHour?: number; // 每晚自动备份触发小时（20~23，默认 21 点）
 }
 
 export interface LedgerBackupData {

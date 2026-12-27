@@ -1,13 +1,13 @@
 {
-  "version": "2.4.0",
-  "versionCode": 64,
-  "title": "时光记本 v2.4.0（设置个人头像名片卡 & 家庭多账号空间全面加固）",
+  "version": "2.5.0",
+  "versionCode": 65,
+  "title": "时光记本 v2.5.0（每晚自动滚动备份 · 删账本/账号联动清备份 · 账号名全面优化）",
   "releaseDate": "2026-12-27",
-  "apkFileName": "TimeBook-v2.4.0-android.apk",
-  "apkSize": 38499966,
-  "sha256": "efc8934a125a9156723584466a624fe6bc9ab66c6dfeaaa87c3fdf240061d108",
-  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.4.0/TimeBook-v2.4.0-android.apk",
-  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.4.0",
+  "apkFileName": "TimeBook-v2.5.0-android.apk",
+  "apkSize": 38505486,
+  "sha256": "2d309804abb017f0d877670c6a1b023b8ea1eec9e21c48dc8672b628e0427fcb",
+  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.5.0/TimeBook-v2.5.0-android.apk",
+  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.5.0",
   "directUrls": [],
   "mirrorPrefixes": [
     {
@@ -28,8 +28,8 @@
     }
   ],
   "highlights": [
-    "设置页顶部全新「我的个人名片与头像卡」：支持相册自选裁剪头像与 10 款手绘预设头像、昵称/签名定制与记账/日记/相伴天数展示",
-    "全面重构家庭多账号独立空间：主管理员与普通成员严格权限隔离（普通成员绝不可见其他家人账号列表）、原子切换防串号且拦截机主短信串入家人空间",
-    "支持验证密码一键切入家人空间，以及带 3 秒防呆确认的安全退出多账号模式（主账单零丢失）"
+    "新增「每晚自动滚动备份」：每晚到点自动备份当天最新内容并校验落盘，成功后再自动清掉前一晚旧备份，只占 1 份空间不膨胀",
+    "删除账本、清空账本流水或删除家人隐私账号时，弹窗支持勾选「同时清除每日自动备份中对应记录」，且修复删账本残留孤儿流水隐患",
+    "账号名全面优化：支持单字中文账号、自动去除误输 @ 与空格、兼容输账号名或昵称登录、支持修改账号名及退出多账号后一键重开防死锁"
   ]
 }

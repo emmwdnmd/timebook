@@ -61,6 +61,7 @@ import {
   getExchangeRate,
 } from '../services/currencyEngine';
 import { PrivacyVaultConfig } from '../services/privacyVault';
+import { DailyBackupSummary } from '../services/dailyBackupService';
 import { UserProfileCard } from './UserProfileCard';
 import { parseRawEventOffline } from '../services/parserEngine';
 import {
@@ -126,7 +127,12 @@ interface SettingsViewProps {
   hasDemoBackup?: boolean;
   demoBackupSummary?: string;
   onRestoreDemoBackup?: () => void;
-  onClearAllTransactions: () => void;
+  onClearAllTransactions: (alsoClearDailyBackup?: boolean) => void;
+  dailyBackupSummary?: DailyBackupSummary | null;
+  onRunDailyBackupNow?: () => void;
+  onExportDailyBackup?: () => void;
+  onRestoreDailyBackup?: () => void;
+  onClearDailyBackup?: () => void;
   onOpenOnboarding?: () => void;
   privacyVault?: PrivacyVaultConfig;
   onOpenPrivacyModal?: () => void;
@@ -232,6 +238,11 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
   demoBackupSummary,
   onRestoreDemoBackup,
   onClearAllTransactions,
+  dailyBackupSummary = null,
+  onRunDailyBackupNow,
+  onExportDailyBackup,
+  onRestoreDailyBackup,
+  onClearDailyBackup,
   onOpenOnboarding,
   privacyVault,
   onOpenPrivacyModal,
@@ -267,6 +278,8 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
   // 版本检查更新 + 3 秒防呆删除弹窗 + 自定义风格多选批量删除 + 主题货币弹窗状态
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [confirmClearTxModal, setConfirmClearTxModal] = useState(false);
+  const [confirmRestoreDailyModal, setConfirmRestoreDailyModal] = useState(false);
+  const [confirmClearDailyModal, setConfirmClearDailyModal] = useState(false);
   const [pendingDeleteRule, setPendingDeleteRule] = useState<ParseRule | null>(null);
   const [customEditorOpen, setCustomEditorOpen] = useState(false);
   const [editingCustomTheme, setEditingCustomTheme] = useState<CustomThemePreset | null>(null);
@@ -2402,11 +2415,185 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         {renderSectionHeader(
           'data',
           <FolderArchive size={17} />,
-          '多格式导入导出与本地备份',
-          '微信/支付宝/钱迹/鲨鱼/Excel 导入 · 5 种格式导出'
+          '每晚自动备份与导入导出',
+          settings.dailyBackupEnabled !== false
+            ? `每晚 ${settings.dailyBackupHour ?? 21}:00 自动滚动备份 · 多平台导入导出`
+            : '自动备份已暂停 · 微信/支付宝导入 · 5 格式导出'
         )}
         {openSections.data && (
           <div className="motion-expand px-4 pb-4 pt-3 space-y-3" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+            {/* 每晚自动滚动备份面板（先备今晚再清昨晚，永远只占 1 份空间，删账本/删账号可选择一块清） */}
+            <div
+              className="p-3.5 rounded-2xl space-y-2.5"
+              style={{
+                background: 'color-mix(in srgb, var(--neon-primary) 7%, var(--bg-input))',
+                border: '1px solid var(--border-strong)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                    <RefreshCw size={13} style={{ color: 'var(--neon-primary)' }} />
+                    <span>每晚自动滚动备份</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold"
+                      style={{
+                        background:
+                          settings.dailyBackupEnabled !== false
+                            ? 'color-mix(in srgb, var(--neon-income) 16%, transparent)'
+                            : 'var(--bg-card-solid)',
+                        color:
+                          settings.dailyBackupEnabled !== false
+                            ? 'var(--neon-income)'
+                            : 'var(--text-muted)',
+                      }}
+                    >
+                      {settings.dailyBackupEnabled !== false ? '已开启' : '已关闭'}
+                    </span>
+                  </div>
+                  <div className="text-[10.5px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    每晚自动备份当天最新内容，新备份校验无误后自动清理前一晚旧备份，只留最新 1 份不占空间。
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({
+                      dailyBackupEnabled: settings.dailyBackupEnabled === false,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer"
+                  style={{
+                    background:
+                      settings.dailyBackupEnabled !== false
+                        ? 'var(--bg-card-solid)'
+                        : 'var(--neon-primary)',
+                    color:
+                      settings.dailyBackupEnabled !== false
+                        ? 'var(--text-secondary)'
+                        : 'var(--on-neon-primary)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  {settings.dailyBackupEnabled !== false ? '暂停' : '开启'}
+                </button>
+              </div>
+
+              {/* 夜间触发时刻快捷选择 */}
+              {settings.dailyBackupEnabled !== false && (
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span style={{ color: 'var(--text-muted)' }}>每晚触发时刻（错过次日自动补备）</span>
+                  <div className="flex items-center gap-1">
+                    {[20, 21, 22, 23].map((hr) => {
+                      const active = (settings.dailyBackupHour ?? 21) === hr;
+                      return (
+                        <button
+                          key={hr}
+                          type="button"
+                          onClick={() => onUpdateSettings({ dailyBackupHour: hr })}
+                          className="px-2 py-0.5 rounded-lg font-bold tabular-nums cursor-pointer"
+                          style={{
+                            background: active ? 'var(--neon-primary)' : 'var(--bg-card-solid)',
+                            color: active ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {hr}:00
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 当前最新一份备份摘要卡 */}
+              <div
+                className="p-2.5 rounded-xl flex items-center justify-between gap-2 text-[10.5px]"
+                style={{ background: 'var(--bg-card-solid)', border: '1px solid var(--border-subtle)' }}
+              >
+                {dailyBackupSummary ? (
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      最新备份：{dailyBackupSummary.backupDateKey}（
+                      {new Date(dailyBackupSummary.createdAt).toLocaleTimeString('zh-CN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                      ）
+                    </div>
+                    <div className="tabular-nums truncate" style={{ color: 'var(--text-muted)' }}>
+                      {dailyBackupSummary.txCount} 笔账单 · {dailyBackupSummary.diaryCount} 篇日记 ·{' '}
+                      {Math.max(1, Math.round((dailyBackupSummary.sizeBytes || 0) / 1024))} KB
+                      {dailyBackupSummary.replacedPreviousDateKey
+                        ? ` · 已清 ${dailyBackupSummary.replacedPreviousDateKey} 旧备份`
+                        : ''}
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ color: 'var(--text-muted)' }}>
+                    本账号空间尚未生成每日备份（今晚到点自动备份，或点下方立刻备一份）
+                  </div>
+                )}
+              </div>
+
+              {/* 操作按钮组 */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {onRunDailyBackupNow && (
+                  <button
+                    type="button"
+                    onClick={onRunDailyBackupNow}
+                    className="py-2 rounded-xl text-[11px] font-bold cursor-pointer"
+                    style={{
+                      background: 'var(--neon-primary)',
+                      color: 'var(--on-neon-primary)',
+                    }}
+                  >
+                    立即备份
+                  </button>
+                )}
+                {onExportDailyBackup && (
+                  <button
+                    type="button"
+                    disabled={!dailyBackupSummary}
+                    onClick={onExportDailyBackup}
+                    className="py-2 rounded-xl text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                    style={{
+                      background: 'var(--bg-card-solid)',
+                      color: 'var(--text-primary)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    导出此备份
+                  </button>
+                )}
+                {onRestoreDailyBackup && (
+                  <button
+                    type="button"
+                    disabled={!dailyBackupSummary}
+                    onClick={() => setConfirmRestoreDailyModal(true)}
+                    className="py-2 rounded-xl text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                    style={{
+                      background: 'var(--bg-card-solid)',
+                      color: 'var(--neon-income)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    从此恢复
+                  </button>
+                )}
+              </div>
+
+              {dailyBackupSummary && onClearDailyBackup && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearDailyModal(true)}
+                  className="w-full py-1.5 rounded-xl text-[10.5px] font-semibold cursor-pointer"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  手动清除当前这份每日备份
+                </button>
+              )}
+            </div>
+
             {onOpenExportModal && (
               <button
                 type="button"
@@ -2710,17 +2897,56 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 3 秒冷静期防呆弹窗：清空当前账本全部流水 */}
+      {/* 3 秒冷静期防呆弹窗：清空当前账本全部流水（可选是否连同每日备份一块清） */}
       <SafeDeleteModal
         open={confirmClearTxModal}
         title="确定要清空当前账本全部流水吗？"
         targetSummary="当前账本的所有收支记录都会被清空"
-        description="自定义分类、手绘日记和 3D 萌宠会保留。清空前建议先点「保存本地备份」。"
+        description="自定义分类、手绘日记和 3D 萌宠会保留。你可以勾选决定是否同时从每日自动备份中抹除该账本流水。"
         confirmLabel="确认清空"
+        extraCheckbox={{
+          label: '同时从每日自动备份中清空当前账本流水',
+          hint: '不勾选则保留昨晚备份供后悔恢复；勾选后将连同每日备份里当前账本的流水一并清除。',
+          defaultChecked: false,
+        }}
         onCancel={() => setConfirmClearTxModal(false)}
-        onConfirm={() => {
+        onConfirm={(alsoClearBackup) => {
           setConfirmClearTxModal(false);
-          onClearAllTransactions();
+          onClearAllTransactions(Boolean(alsoClearBackup));
+        }}
+      />
+
+      {/* 3 秒防呆确认：从最新每日自动备份恢复 */}
+      <SafeDeleteModal
+        open={confirmRestoreDailyModal}
+        title="确定要恢复这份每日自动备份吗？"
+        targetSummary={
+          dailyBackupSummary
+            ? `${dailyBackupSummary.backupDateKey} 备份（${dailyBackupSummary.txCount} 笔账单 · ${dailyBackupSummary.diaryCount} 篇日记）`
+            : undefined
+        }
+        description="恢复后将用这份每日备份覆盖当前空间的数据，请确认你需要的记录都在这份备份里。"
+        confirmLabel="确认恢复"
+        onCancel={() => setConfirmRestoreDailyModal(false)}
+        onConfirm={() => {
+          setConfirmRestoreDailyModal(false);
+          onRestoreDailyBackup?.();
+        }}
+      />
+
+      {/* 3 秒防呆确认：手动清除本空间每日自动备份 */}
+      <SafeDeleteModal
+        open={confirmClearDailyModal}
+        title="清除当前账号的每日自动备份？"
+        targetSummary={
+          dailyBackupSummary ? `${dailyBackupSummary.backupDateKey} 每日备份快照` : undefined
+        }
+        description="不会影响你正在使用的当前账单和日记，只是删掉已保存的这份自动备份快照。"
+        confirmLabel="确认清除"
+        onCancel={() => setConfirmClearDailyModal(false)}
+        onConfirm={() => {
+          setConfirmClearDailyModal(false);
+          onClearDailyBackup?.();
         }}
       />
 

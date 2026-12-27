@@ -68,6 +68,15 @@ import {
   verifySinglePasscode,
 } from './services/privacyVault';
 import {
+  DailyBackupSummary,
+  getLatestDailyBackupSummary,
+  loadLatestDailyBackupRecord,
+  performRollingDailyBackup,
+  purgeProfileDailyBackup,
+  removeBookFromDailyBackup,
+  shouldTriggerAutoDailyBackup,
+} from './services/dailyBackupService';
+import {
   LanSyncExchangePayload,
   mergeSharedBookTransactions,
 } from './services/lanSyncEngine';
@@ -163,6 +172,8 @@ export const App: React.FC = () => {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [dailyBackupSummary, setDailyBackupSummary] = useState<DailyBackupSummary | null>(null);
+  const dailyBackupRunningRef = useRef(false);
   const [syncing, setSyncing] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const [bioVerifying, setBioVerifying] = useState(false);
@@ -339,6 +350,9 @@ export const App: React.FC = () => {
           ) || null
         : null;
       applyTheme(materialized.settings.themeId, materialized.settings.showNeonGlow, loadedCustom);
+      // 同步加载该隐私空间专属的每日自动备份摘要
+      const latestBak = await getLatestDailyBackupSummary(profileId);
+      setDailyBackupSummary(latestBak);
       setHydrated(true);
 
       if (checkLock) {
@@ -1697,6 +1711,121 @@ export const App: React.FC = () => {
     [openSettingsSection, switchTab]
   );
 
+  // === 每晚自动滚动备份：先写当晚新备份并验真，成功后再自动清理前一晚旧备份 ===
+  const checkAndRunAutoDailyBackup = useCallback(async () => {
+    if (!hydrated || isLockedRef.current || switchingProfileRef.current || dailyBackupRunningRef.current) {
+      return;
+    }
+    const curState = stateRef.current;
+    const pid = activeProfileIdRef.current;
+    const hasData =
+      curState.transactions.some((t) => !t.deleted) ||
+      Object.keys(curState.diaryEntries || {}).length > 0 ||
+      Object.keys(curState.dailyNotes || {}).length > 0 ||
+      curState.schedules.length > 0;
+    const latest = await getLatestDailyBackupSummary(pid);
+    const check = shouldTriggerAutoDailyBackup({
+      enabled: curState.settings.dailyBackupEnabled !== false,
+      triggerHour: curState.settings.dailyBackupHour ?? 21,
+      latestSummary: latest,
+      hasAnyUserData: hasData,
+    });
+    if (!check.shouldRun) {
+      setDailyBackupSummary(latest);
+      return;
+    }
+    dailyBackupRunningRef.current = true;
+    try {
+      const res = await performRollingDailyBackup({
+        state: curState,
+        profileId: pid,
+        targetDateKey: check.targetDateKey,
+      });
+      if (res.ok && res.summary && activeProfileIdRef.current === pid) {
+        setDailyBackupSummary(res.summary);
+      }
+    } finally {
+      dailyBackupRunningRef.current = false;
+    }
+  }, [hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const initTimer = window.setTimeout(() => {
+      void checkAndRunAutoDailyBackup();
+    }, 2500);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkAndRunAutoDailyBackup();
+      }
+    }, 15 * 60_000);
+    const onVisCheck = () => {
+      if (document.visibilityState === 'visible') {
+        void checkAndRunAutoDailyBackup();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisCheck);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisCheck);
+    };
+  }, [hydrated, activeProfileId, checkAndRunAutoDailyBackup]);
+
+  const handleRunDailyBackupNow = useCallback(async () => {
+    const pid = activeProfileIdRef.current;
+    const res = await performRollingDailyBackup({
+      state: stateRef.current,
+      profileId: pid,
+      targetDateKey: formatDateKey(Date.now()),
+    });
+    if (res.ok && res.summary) {
+      setDailyBackupSummary(res.summary);
+      showToast(
+        res.clearedOldDateKey
+          ? `已完成今日备份（${res.summary.txCount} 笔账单），并自动清理了 ${res.clearedOldDateKey} 旧备份`
+          : `已完成今日滚动备份（${res.summary.txCount} 笔账单 · ${res.summary.diaryCount} 篇日记）`
+      );
+    } else {
+      showToast('备份写入失败，请检查手机剩余存储空间');
+    }
+  }, [showToast]);
+
+  const handleExportDailyBackup = useCallback(async () => {
+    const record = await loadLatestDailyBackupRecord(activeProfileIdRef.current);
+    if (!record?.payload) {
+      showToast('当前空间还没有已保存的每日备份');
+      return;
+    }
+    const filename = `timebook-daily-backup-${record.backupDateKey}.json`;
+    downloadTextFile(filename, JSON.stringify(record.payload, null, 2));
+    showToast(`已导出 ${record.backupDateKey} 每日备份文件`);
+  }, [showToast]);
+
+  const handleRestoreDailyBackup = useCallback(async () => {
+    const record = await loadLatestDailyBackupRecord(activeProfileIdRef.current);
+    if (!record?.payload) {
+      showToast('未找到可恢复的每日备份');
+      return;
+    }
+    try {
+      const restored = parseBackupPayload(JSON.stringify(record.payload));
+      setState(restored);
+      await saveLedgerState(restored, activeProfileIdRef.current, true);
+      showToast(
+        `已恢复 ${record.backupDateKey} 每日备份（${restored.transactions.length} 笔账单 · ${Object.keys(restored.diaryEntries || {}).length} 篇日记）`
+      );
+    } catch {
+      showToast('每日备份解析失败');
+    }
+  }, [showToast]);
+
+  const handleClearDailyBackup = useCallback(async () => {
+    await purgeProfileDailyBackup(activeProfileIdRef.current);
+    setDailyBackupSummary(null);
+    showToast('已清除当前账号的每日自动备份');
+  }, [showToast]);
+
   const handleExportBackup = () => {
     const payload = buildBackupPayload(stateRef.current);
     const filename = `neon-ledger-backup-${new Date().toISOString().slice(0, 10)}.json`;
@@ -2038,7 +2167,7 @@ export const App: React.FC = () => {
               hasDemoBackup={Boolean(state.demoBackupSnapshot)}
               demoBackupSummary={demoBackupSummary}
               onRestoreDemoBackup={handleRestoreDemoBackup}
-              onClearAllTransactions={() => {
+              onClearAllTransactions={(alsoClearDailyBackup) => {
                 const bookId = stateRef.current.settings.activeBookId || PERSONAL_BOOK_ID;
                 setState((prev) => ({
                   ...prev,
@@ -2046,8 +2175,22 @@ export const App: React.FC = () => {
                     (t) => (t.bookId || PERSONAL_BOOK_ID) !== bookId
                   ),
                 }));
-                showToast('已清空当前账本交易流水');
+                if (alsoClearDailyBackup) {
+                  void removeBookFromDailyBackup(activeProfileIdRef.current, bookId, false).then(
+                    (nextSum) => {
+                      if (nextSum) setDailyBackupSummary(nextSum);
+                    }
+                  );
+                  showToast('已清空当前账本流水，并同步清理了每日备份中该账本记录');
+                } else {
+                  showToast('已清空当前账本交易流水（昨晚每日备份仍保留）');
+                }
               }}
+              dailyBackupSummary={dailyBackupSummary}
+              onRunDailyBackupNow={handleRunDailyBackupNow}
+              onExportDailyBackup={handleExportDailyBackup}
+              onRestoreDailyBackup={handleRestoreDailyBackup}
+              onClearDailyBackup={handleClearDailyBackup}
               onOpenOnboarding={() => setOnboardingOpen(true)}
               privacyVault={privacyVault}
               onOpenPrivacyModal={() => setPrivacyModalOpen(true)}
@@ -2156,6 +2299,16 @@ export const App: React.FC = () => {
         currentBio={state.settings.userBio}
         onClose={() => setPrivacyModalOpen(false)}
         onVaultChanged={(next) => setPrivacyVault(next)}
+        onPrimaryProfileCreated={(profile) => {
+          setState((prev) => ({
+            ...prev,
+            settings: {
+              ...prev.settings,
+              userNickname: profile.displayName || prev.settings.userNickname,
+              userAvatar: profile.avatar || prev.settings.userAvatar,
+            },
+          }));
+        }}
         onSwitchToProfileDirect={handleSwitchToProfileDirect}
         onDisableMultiUserAndRestorePrimary={handleDisableMultiUserAndRestorePrimary}
         onLockAndSwitchAccount={handleLockAndSwitchAccount}
@@ -2191,11 +2344,13 @@ export const App: React.FC = () => {
             };
           });
         }}
-        onDeleteBook={(bookId) => {
+        onDeleteBook={(bookId, alsoDeleteFromBackup) => {
           if (bookId === PERSONAL_BOOK_ID) return;
           setState((prev) => ({
             ...prev,
             books: prev.books.filter((b) => b.id !== bookId),
+            transactions: prev.transactions.filter((t) => (t.bookId || PERSONAL_BOOK_ID) !== bookId),
+            recurringRules: prev.recurringRules.filter((r) => r.bookId !== bookId),
             settings: {
               ...prev.settings,
               activeBookId:
@@ -2204,7 +2359,16 @@ export const App: React.FC = () => {
                   : prev.settings.activeBookId,
             },
           }));
-          showToast('已移除该多人分组');
+          if (alsoDeleteFromBackup) {
+            void removeBookFromDailyBackup(activeProfileIdRef.current, bookId, true).then(
+              (nextSum) => {
+                if (nextSum) setDailyBackupSummary(nextSum);
+              }
+            );
+            showToast('已移除该多人账本，并一并从每日自动备份中清除了相关记录');
+          } else {
+            showToast('已移除该多人分组（每日备份中仍保留其历史记录）');
+          }
         }}
         onUpdateNickname={(nickname) => {
           setState((prev) => ({

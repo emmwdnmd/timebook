@@ -25,13 +25,16 @@ import {
   isPrimaryPrivacyAdmin,
   PrivacyAccountProfile,
   PrivacyVaultConfig,
+  reEnableMultiUserMode,
   removePrivacyAccount,
   savePrivacyVault,
   setSinglePasscode,
   updateAccountPassword,
+  updateAccountUsername,
   verifyAndSwitchProfile,
 } from '../services/privacyVault';
 import { purgeProfileLedgerState } from '../services/storage';
+import { purgeProfileDailyBackup } from '../services/dailyBackupService';
 import { hapticLight, hapticSuccess } from '../services/haptics';
 import { SafeDeleteModal } from './SafeDeleteModal';
 import { PRESET_AVATARS, UserAvatarBubble } from './UserProfileCard';
@@ -44,6 +47,7 @@ interface PrivacyAccountModalProps {
   currentBio?: string;
   onClose: () => void;
   onVaultChanged: (nextVault: PrivacyVaultConfig) => void;
+  onPrimaryProfileCreated?: (profile: PrivacyAccountProfile) => void;
   onSwitchToProfileDirect: (profile: PrivacyAccountProfile, nextVault: PrivacyVaultConfig) => Promise<void>;
   onDisableMultiUserAndRestorePrimary: (nextVault: PrivacyVaultConfig) => Promise<void>;
   onLockAndSwitchAccount: () => void;
@@ -58,6 +62,7 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
   currentBio,
   onClose,
   onVaultChanged,
+  onPrimaryProfileCreated,
   onSwitchToProfileDirect,
   onDisableMultiUserAndRestorePrimary,
   onLockAndSwitchAccount,
@@ -80,9 +85,11 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [showNewPwd, setShowNewPwd] = useState(false);
 
-  // 修改密码 / 验证密码快捷切换空间
+  // 修改密码 / 修改账号名 / 验证密码快捷切换空间
   const [changingPwdFor, setChangingPwdFor] = useState<string | null>(null);
   const [nextAccPwd, setNextAccPwd] = useState('');
+  const [renamingUserFor, setRenamingUserFor] = useState<string | null>(null);
+  const [nextAccUsername, setNextAccUsername] = useState('');
   const [switchingFor, setSwitchingFor] = useState<string | null>(null);
   const [switchPwd, setSwitchPwd] = useState('');
   const [switchingBusy, setSwitchingBusy] = useState(false);
@@ -97,6 +104,8 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
     setTab(vault.mode === 'multi_user' ? 'family' : 'single');
     setChangingPwdFor(null);
     setNextAccPwd('');
+    setRenamingUserFor(null);
+    setNextAccUsername('');
     setSwitchingFor(null);
     setSwitchPwd('');
     if (vault.profiles.length === 0) {
@@ -158,6 +167,9 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
         password: newPassword,
       });
       onVaultChanged(next);
+      if (profile.id === DEFAULT_PROFILE_ID && onPrimaryProfileCreated) {
+        onPrimaryProfileCreated(profile);
+      }
       setNewUsername('');
       setNewDisplayName('');
       setNewPassword('');
@@ -187,6 +199,26 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
     }
   };
 
+  const handleUpdateAccUsername = (profileId: string) => {
+    try {
+      const next = updateAccountUsername(vault, profileId, nextAccUsername);
+      onVaultChanged(next);
+      setRenamingUserFor(null);
+      setNextAccUsername('');
+      hapticSuccess();
+      onNotify('登录账号名已更新');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '修改账号名失败');
+    }
+  };
+
+  const handleReEnableMultiUser = () => {
+    const next = reEnableMultiUserMode(vault);
+    onVaultChanged(next);
+    hapticSuccess();
+    onNotify(`已重新开启家庭多账号锁（已恢复 ${next.profiles.length} 个隐私空间）`);
+  };
+
   const handleDirectSwitch = async (profileId: string) => {
     if (!switchPwd.trim() || switchingBusy) return;
     setSwitchingBusy(true);
@@ -207,12 +239,22 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
     }
   };
 
-  const handleDeleteProfileConfirmed = async (profile: PrivacyAccountProfile) => {
+  const handleDeleteProfileConfirmed = async (
+    profile: PrivacyAccountProfile,
+    alsoDeleteDailyBackup = true
+  ) => {
     await purgeProfileLedgerState(profile.id);
+    if (alsoDeleteDailyBackup) {
+      await purgeProfileDailyBackup(profile.id);
+    }
     const next = removePrivacyAccount(vault, profile.id);
     onVaultChanged(next);
     hapticSuccess();
-    onNotify(`已彻底移除隐私空间「${profile.displayName} (@${profile.username})」`);
+    onNotify(
+      alsoDeleteDailyBackup
+        ? `已彻底移除「${profile.displayName} (@${profile.username})」及其每日备份`
+        : `已移除「${profile.displayName} (@${profile.username})」（已按选择保留其每日备份）`
+    );
   };
 
   const handleDisableMultiUserConfirmed = async () => {
@@ -342,6 +384,49 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
                       <div className="text-[10px] mt-0.5" style={{ color: 'var(--neon-income)' }}>
                         🔒 专属独立加密空间（仅你自己可见）
                       </div>
+                    </div>
+                  </div>
+
+                  {/* 修改自己的登录账号名 */}
+                  <div
+                    className="p-3.5 rounded-2xl space-y-2.5"
+                    style={{
+                      background: 'var(--bg-input)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <div className="text-xs font-bold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                      <Users size={14} style={{ color: 'var(--neon-primary)' }} />
+                      修改我的登录账号名（支持中文/字母/数字）
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={renamingUserFor === activeProfile.id ? nextAccUsername : activeProfile.username}
+                        onFocus={() => {
+                          if (renamingUserFor !== activeProfile.id) {
+                            setRenamingUserFor(activeProfile.id);
+                            setNextAccUsername(activeProfile.username);
+                          }
+                        }}
+                        onChange={(e) => {
+                          setRenamingUserFor(activeProfile.id);
+                          setNextAccUsername(e.target.value);
+                        }}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        placeholder="输入新的登录账号名"
+                        className="flex-1 px-3 py-2 rounded-xl text-xs outline-none"
+                        style={{ background: 'var(--bg-card-solid)', color: 'var(--text-primary)' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateAccUsername(activeProfile.id)}
+                        className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0"
+                        style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
+                      >
+                        保存账号
+                      </button>
                     </div>
                   </div>
 
@@ -528,6 +613,34 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
                     <div>• 锁屏页<strong>不暴露任何账号名</strong>；普通家人登录后也完全看不到其他家人的账号列表。</div>
                   </div>
 
+                  {/* 若曾关闭过多账号锁但本机仍封存着历史家人空间，提供一键重新开启入口（彻底防死锁！） */}
+                  {!isMultiUserActive && vault.profiles.length > 0 && (
+                    <div
+                      className="p-3.5 rounded-2xl flex items-center justify-between gap-2.5"
+                      style={{
+                        background: 'color-mix(in srgb, var(--neon-warn) 12%, var(--bg-input))',
+                        border: '1.5px solid color-mix(in srgb, var(--neon-warn) 42%, transparent)',
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                          本机已封存 {vault.profiles.length} 个历史家人空间
+                        </div>
+                        <div className="text-[10.5px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                          点右侧一键重新开启家庭多账号锁，原账号与密码完整可用
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleReEnableMultiUser}
+                        className="px-3 py-1.5 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer"
+                        style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
+                      >
+                        重新开启
+                      </button>
+                    </div>
+                  )}
+
                   {/* 当前已登录主空间快捷锁屏换人 */}
                   {activeProfile && isMultiUserActive && (
                     <div
@@ -615,14 +728,17 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
                       <input
                         value={newUsername}
                         onChange={(e) => setNewUsername(e.target.value)}
-                        placeholder="登录账号（如 mama）"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        placeholder="登录账号（中文/字母皆可）"
                         className="px-3 py-2 rounded-xl text-xs outline-none"
                         style={{ background: 'var(--bg-card-solid)', color: 'var(--text-primary)' }}
                       />
                       <input
                         value={newDisplayName}
                         onChange={(e) => setNewDisplayName(e.target.value)}
-                        placeholder="昵称（如 妈妈）"
+                        placeholder="显示昵称（如 妈妈）"
                         className="px-3 py-2 rounded-xl text-xs outline-none"
                         style={{ background: 'var(--bg-card-solid)', color: 'var(--text-primary)' }}
                       />
@@ -757,8 +873,23 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
                                   type="button"
                                   onClick={() => {
                                     hapticLight();
+                                    setRenamingUserFor(renamingUserFor === p.id ? null : p.id);
+                                    setNextAccUsername(p.username);
+                                    setChangingPwdFor(null);
+                                    setSwitchingFor(null);
+                                  }}
+                                  className="px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer"
+                                  style={{ background: 'var(--bg-card-solid)', color: 'var(--text-secondary)' }}
+                                >
+                                  改账号
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    hapticLight();
                                     setChangingPwdFor(changingPwdFor === p.id ? null : p.id);
                                     setNextAccPwd('');
+                                    setRenamingUserFor(null);
                                     setSwitchingFor(null);
                                   }}
                                   className="px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer"
@@ -805,6 +936,30 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
                                   style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
                                 >
                                   {switchingBusy ? '验证中' : '进入'}
+                                </button>
+                              </div>
+                            )}
+
+                            {/* 修改登录账号名输入框 */}
+                            {renamingUserFor === p.id && (
+                              <div className="flex items-center gap-1.5 pt-0.5">
+                                <input
+                                  value={nextAccUsername}
+                                  onChange={(e) => setNextAccUsername(e.target.value)}
+                                  autoCapitalize="none"
+                                  autoCorrect="off"
+                                  spellCheck={false}
+                                  placeholder="输入新登录账号名（中文/字母/数字）"
+                                  className="flex-1 px-2.5 py-1.5 rounded-xl text-xs outline-none"
+                                  style={{ background: 'var(--bg-card-solid)', color: 'var(--text-primary)' }}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateAccUsername(p.id)}
+                                  className="px-3 py-1.5 rounded-xl text-[11px] font-bold cursor-pointer"
+                                  style={{ background: 'var(--neon-primary)', color: 'var(--on-neon-primary)' }}
+                                >
+                                  保存
                                 </button>
                               </div>
                             )}
@@ -860,7 +1015,7 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
         document.body
       )}
 
-      {/* 3 秒防呆确认：删除家人独立空间（与父弹窗平级，避免冒泡误关） */}
+      {/* 3 秒防呆确认：删除家人独立空间（支持选择是否连同该账号的每日自动备份一块删！） */}
       <SafeDeleteModal
         open={Boolean(pendingDeleteProfile)}
         title="确定要删除这个独立隐私空间吗？"
@@ -870,9 +1025,16 @@ export const PrivacyAccountModal: React.FC<PrivacyAccountModalProps> = ({
             : undefined
         }
         description="该账号下独立保存的账单、手绘日记、头像和萌宠数据都会永久清空，不会影响主账号或其他家人。"
+        extraCheckbox={{
+          label: '同时彻底删除该账号的每日自动备份',
+          hint: '勾选后连同昨晚自动备份一并清除不留痕迹；取消勾选则会保留该账号最后一份备份用于应急恢复。',
+          defaultChecked: true,
+        }}
         onCancel={() => setPendingDeleteProfile(null)}
-        onConfirm={() => {
-          if (pendingDeleteProfile) void handleDeleteProfileConfirmed(pendingDeleteProfile);
+        onConfirm={(alsoDeleteBackup) => {
+          if (pendingDeleteProfile) {
+            void handleDeleteProfileConfirmed(pendingDeleteProfile, Boolean(alsoDeleteBackup));
+          }
           setPendingDeleteProfile(null);
         }}
       />
