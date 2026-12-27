@@ -321,15 +321,26 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     setBalanceBreakdownOpen(false);
   };
 
-  // 按月份索引全部账单笔数，供「年月快跳弹窗」直接标出有账单的月份
-  const monthTxCountMap = useMemo(() => {
-    const map = new Map<string, number>();
+  // 按月份索引全部账单笔数与本国主货币月度盈余（红增绿减），供「按某一月查看」网格直观展示
+  const monthOverviewMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { count: number; primaryCount: number; income: number; expense: number; net: number }
+    >();
     transactions.forEach((t) => {
       const mk = getMonthKey(t.timestamp);
-      map.set(mk, (map.get(mk) || 0) + 1);
+      const cur = map.get(mk) || { count: 0, primaryCount: 0, income: 0, expense: 0, net: 0 };
+      cur.count += 1;
+      if (resolveTxCurrency(t, primaryCurrency) === primaryCurrency) {
+        cur.primaryCount += 1;
+        if (t.type === 'expense') cur.expense += t.amount;
+        else cur.income += t.amount;
+        cur.net = cur.income - cur.expense;
+      }
+      map.set(mk, cur);
     });
     return map;
-  }, [transactions]);
+  }, [transactions, primaryCurrency]);
 
   const filteredList = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
@@ -1554,6 +1565,27 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                       const now = new Date();
                       const curYear = now.getFullYear();
                       const curMonth = now.getMonth() + 1;
+                      const yearPrefix = `${pickerYear}-`;
+                      let yearIncome = 0;
+                      let yearExpense = 0;
+                      let yearTxCount = 0;
+                      monthOverviewMap.forEach((v, k) => {
+                        if (!k.startsWith(yearPrefix)) return;
+                        yearIncome += v.income;
+                        yearExpense += v.expense;
+                        yearTxCount += v.count;
+                      });
+                      const yearNet = yearIncome - yearExpense;
+                      const formatMonthNetCompact = (val: number) => {
+                        const abs = Math.abs(val);
+                        const sign = val > 0 ? '+' : val < 0 ? '-' : '';
+                        return `${sign}${settings.currencySymbol}${abs.toFixed(2)}`;
+                      };
+                      const getNetFontSize = (txt: string) => {
+                        if (txt.length >= 11) return '9px';
+                        if (txt.length >= 9) return '9.5px';
+                        return '10.5px';
+                      };
                       return (
                         <>
                           <div
@@ -1578,9 +1610,28 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                             >
                               <ChevronLeft size={16} />
                             </button>
-                            <span className="text-sm font-extrabold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                              {pickerYear} 年
-                            </span>
+                            <div className="text-center">
+                              <div className="text-sm font-extrabold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                                {pickerYear} 年
+                              </div>
+                              {yearTxCount > 0 && (
+                                <div className="text-[10px] tabular-nums font-bold mt-0.5 flex items-center justify-center gap-1.5">
+                                  <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>年度盈余</span>
+                                  <span
+                                    style={{
+                                      color:
+                                        yearNet > 0
+                                          ? '#E11D48'
+                                          : yearNet < 0
+                                          ? '#059669'
+                                          : 'var(--text-secondary)',
+                                    }}
+                                  >
+                                    {formatMonthNetCompact(yearNet)}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
                             <button
                               type="button"
                               disabled={pickerYear >= curYear}
@@ -1599,13 +1650,18 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                             </button>
                           </div>
 
-                          <div className="grid grid-cols-4 gap-2">
+                          {/* 12 个月 3×4 宽裕网格：红增（#E11D48）/ 绿减（#059669）本月盈余精确两位小数一目了然 */}
+                          <div className="grid grid-cols-3 gap-2">
                             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => {
                               const mk = `${pickerYear}-${String(m).padStart(2, '0')}`;
                               const isFuture = pickerYear > curYear || (pickerYear === curYear && m > curMonth);
                               const isSelected = !selectedDayKey && activeMonthKey === mk;
                               const isThisMonth = pickerYear === curYear && m === curMonth;
-                              const cnt = monthTxCountMap.get(mk) || 0;
+                              const ov = monthOverviewMap.get(mk);
+                              const cnt = ov?.count || 0;
+                              const hasPrimary = (ov?.primaryCount || 0) > 0;
+                              const mNet = ov?.net || 0;
+                              const netText = hasPrimary ? formatMonthNetCompact(mNet) : '';
                               return (
                                 <button
                                   key={m}
@@ -1615,39 +1671,72 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                                     hapticLight();
                                     jumpToMonthKey(mk);
                                   }}
-                                  className="py-2.5 px-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all active:scale-95 disabled:opacity-30"
+                                  className="py-2.5 px-2 rounded-2xl flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-95 disabled:opacity-30"
                                   style={{
                                     background: isSelected
-                                      ? 'var(--neon-primary)'
+                                      ? 'color-mix(in srgb, var(--neon-primary) 16%, var(--bg-card-solid))'
                                       : cnt > 0
-                                      ? 'color-mix(in srgb, var(--neon-primary) 10%, var(--bg-input))'
+                                      ? 'color-mix(in srgb, var(--neon-primary) 7%, var(--bg-input))'
                                       : 'var(--bg-input)',
-                                    color: isSelected
-                                      ? 'var(--on-neon-primary)'
-                                      : 'var(--text-primary)',
-                                    border: `1.5px solid ${
-                                      isSelected
-                                        ? 'var(--neon-primary)'
-                                        : isThisMonth
-                                        ? 'var(--border-strong)'
-                                        : 'var(--border-subtle)'
-                                    }`,
+                                    color: 'var(--text-primary)',
+                                    border: isSelected
+                                      ? '2px solid var(--neon-primary)'
+                                      : `1px solid ${
+                                          isThisMonth ? 'var(--border-strong)' : 'var(--border-subtle)'
+                                        }`,
                                   }}
                                 >
-                                  <span className="text-xs font-bold tabular-nums">{m}月</span>
-                                  <span
-                                    className="text-[9.5px] tabular-nums font-medium"
-                                    style={{
-                                      color: isSelected
-                                        ? 'var(--on-neon-primary)'
-                                        : cnt > 0
-                                        ? 'var(--neon-primary)'
-                                        : 'var(--text-muted)',
-                                      opacity: isSelected ? 0.9 : 1,
-                                    }}
-                                  >
-                                    {cnt > 0 ? `${cnt}笔` : isThisMonth ? '本月' : '—'}
-                                  </span>
+                                  <div className="w-full flex items-center justify-between gap-1">
+                                    <span
+                                      className="text-xs font-extrabold tabular-nums"
+                                      style={{
+                                        color: isSelected
+                                          ? 'var(--neon-primary)'
+                                          : 'var(--text-primary)',
+                                      }}
+                                    >
+                                      {m}月
+                                    </span>
+                                    <span
+                                      className="text-[9px] tabular-nums font-medium"
+                                      style={{ color: 'var(--text-muted)' }}
+                                    >
+                                      {cnt > 0 ? `${cnt}笔` : isThisMonth ? '本月' : ''}
+                                    </span>
+                                  </div>
+                                  <div className="h-[15px] w-full flex items-center justify-center">
+                                    {hasPrimary ? (
+                                      <span
+                                        className="font-extrabold tabular-nums leading-none whitespace-nowrap"
+                                        style={{
+                                          fontSize: getNetFontSize(netText),
+                                          letterSpacing: '-0.02em',
+                                          color:
+                                            mNet > 0
+                                              ? '#E11D48'
+                                              : mNet < 0
+                                              ? '#059669'
+                                              : 'var(--text-secondary)',
+                                        }}
+                                      >
+                                        {netText}
+                                      </span>
+                                    ) : cnt > 0 ? (
+                                      <span
+                                        className="text-[9.5px] font-semibold leading-none"
+                                        style={{ color: 'var(--text-muted)' }}
+                                      >
+                                        外币账单
+                                      </span>
+                                    ) : (
+                                      <span
+                                        className="text-[10px] leading-none"
+                                        style={{ color: 'var(--text-muted)', opacity: 0.6 }}
+                                      >
+                                        —
+                                      </span>
+                                    )}
+                                  </div>
                                 </button>
                               );
                             })}

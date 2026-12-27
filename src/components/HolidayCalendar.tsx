@@ -334,12 +334,30 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
               </button>
             </div>
 
-            {/* 12 个月份一键直达网格 */}
+            {/* 12 个月份一键直达网格（同步展示红增/绿减本月盈余数字） */}
             <div className="grid grid-cols-3 gap-2">
               {MONTHS.map((m) => {
                 const isCurrent = pickYear === year && m === month;
                 const mKey = `${pickYear}-${String(m).padStart(2, '0')}`;
-                const hasTx = transactions.some((t) => formatDateKey(t.timestamp).startsWith(mKey));
+                let mIncome = 0;
+                let mExpense = 0;
+                let hasPrimary = false;
+                let totalCnt = 0;
+                transactions.forEach((t) => {
+                  if (!formatDateKey(t.timestamp).startsWith(mKey)) return;
+                  totalCnt += 1;
+                  if (!primaryCurrency || resolveTxCurrency(t, primaryCurrency) === primaryCurrency) {
+                    hasPrimary = true;
+                    if (t.type === 'expense') mExpense += t.amount;
+                    else mIncome += t.amount;
+                  }
+                });
+                const mNet = mIncome - mExpense;
+                const netLabel = hasPrimary
+                  ? `${mNet > 0 ? '+' : mNet < 0 ? '-' : ''}${currencySymbol}${formatExactMoney(
+                      Math.abs(mNet)
+                    )}`
+                  : '';
                 return (
                   <button
                     key={m}
@@ -349,27 +367,33 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
                       onChangeMonth(pickYear, m);
                       setQuickPickOpen(false);
                     }}
-                    className="py-2.5 rounded-2xl text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-all active:scale-95"
+                    className="py-2 px-1.5 rounded-2xl text-xs font-bold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all active:scale-95"
                     style={{
                       background: isCurrent
-                        ? 'var(--neon-primary)'
+                        ? 'color-mix(in srgb, var(--neon-primary) 16%, var(--bg-card-solid))'
                         : 'var(--bg-card-solid)',
-                      color: isCurrent ? 'var(--on-neon-primary)' : 'var(--text-primary)',
-                      border: `1px solid ${
-                        isCurrent ? 'var(--neon-primary)' : 'var(--border-subtle)'
-                      }`,
+                      color: isCurrent ? 'var(--neon-primary)' : 'var(--text-primary)',
+                      border: isCurrent
+                        ? '2px solid var(--neon-primary)'
+                        : '1px solid var(--border-subtle)',
                     }}
                   >
-                    <span>{m} 月</span>
+                    <span className="tabular-nums">{m} 月</span>
                     <span
-                      className="w-1.5 h-1.5 rounded-full"
+                      className="text-[9.5px] font-extrabold tabular-nums leading-none whitespace-nowrap"
                       style={{
-                        backgroundColor: isCurrent
-                          ? 'var(--on-neon-primary)'
-                          : 'var(--neon-primary)',
-                        opacity: hasTx ? 1 : 0.15,
+                        color: hasPrimary
+                          ? mNet > 0
+                            ? '#E11D48'
+                            : mNet < 0
+                            ? '#059669'
+                            : 'var(--text-secondary)'
+                          : 'var(--text-muted)',
+                        opacity: totalCnt > 0 ? 1 : 0.45,
                       }}
-                    />
+                    >
+                      {hasPrimary ? netLabel : totalCnt > 0 ? `${totalCnt}笔` : '—'}
+                    </span>
                   </button>
                 );
               })}

@@ -1,6 +1,6 @@
 {
   "name": "neon-ledger",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "纯离线简约霓虹自动记账本（Android & iOS 跨平台）",
   "type": "module",
   "scripts": {
