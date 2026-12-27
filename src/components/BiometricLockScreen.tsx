@@ -46,6 +46,16 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [lockoutSec, setLockoutSec] = useState(() => getLockoutRemainingSeconds(vault));
 
+  // 每次锁屏重新出现或配置变化时，确保未勾选「记住账号」绝不残留上一位家人的账号名与密码
+  useEffect(() => {
+    setPassword('');
+    if (isMultiUser) {
+      setUsername(vault.rememberLastUsername && vault.lastUsername ? vault.lastUsername : '');
+    } else {
+      setUsername('');
+    }
+  }, [isMultiUser, vault.rememberLastUsername, vault.lastUsername]);
+
   useEffect(() => {
     const rem = getLockoutRemainingSeconds(vault);
     setLockoutSec(rem);
@@ -97,21 +107,36 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
     >
       <div className="neon-card-accent p-6 w-full max-w-[340px] space-y-4">
         <div className="flex flex-col items-center gap-2.5">
-          <div
-            className="w-15 h-15 rounded-3xl flex items-center justify-center"
-            style={{
-              background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
-              border: '1.5px solid var(--neon-primary)',
-              color: 'var(--neon-primary)',
-            }}
-          >
-            {isMultiUser ? (
-              <Users size={30} strokeWidth={1.9} />
-            ) : isPasscode ? (
-              <KeyRound size={30} strokeWidth={1.9} />
-            ) : (
-              <Fingerprint size={32} strokeWidth={1.9} />
-            )}
+          <div className="relative">
+            <div
+              className="w-16 h-16 rounded-[20px] overflow-hidden"
+              style={{
+                border: '1.5px solid color-mix(in srgb, var(--neon-primary) 50%, transparent)',
+                boxShadow: '0 8px 22px rgba(194, 103, 30, 0.22)',
+              }}
+            >
+              <img
+                src="./icon-512.png"
+                alt="时光记本"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <span
+              className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full flex items-center justify-center shadow"
+              style={{
+                background: 'var(--neon-primary)',
+                color: 'var(--on-neon-primary)',
+                border: '2px solid var(--bg-card-solid)',
+              }}
+            >
+              {isMultiUser ? (
+                <Users size={12} strokeWidth={2.2} />
+              ) : isPasscode ? (
+                <KeyRound size={12} strokeWidth={2.2} />
+              ) : (
+                <Fingerprint size={13} strokeWidth={2.2} />
+              )}
+            </span>
           </div>
           <div>
             <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>

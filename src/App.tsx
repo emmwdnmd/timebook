@@ -62,7 +62,9 @@ import {
   DEFAULT_PROFILE_ID,
   isVaultLockRequired,
   loadPrivacyVault,
+  PrivacyAccountProfile,
   PrivacyVaultConfig,
+  updatePrivacyProfileInfo,
   verifySinglePasscode,
 } from './services/privacyVault';
 import {
@@ -167,6 +169,10 @@ export const App: React.FC = () => {
   const [bioError, setBioError] = useState<string | null>(null);
   const isAuthenticatingRef = useRef(false);
   const lastUnlockedAtRef = useRef(0);
+  const isLockedRef = useRef(false);
+  isLockedRef.current = isLocked;
+  const switchingProfileRef = useRef(false);
+  const saveDebounceTimerRef = useRef<number | null>(null);
 
   const stateRef = useRef<LedgerState>(state);
   stateRef.current = state;
@@ -292,9 +298,38 @@ export const App: React.FC = () => {
   );
 
   const loadAndActivateProfile = useCallback(
-    async (profileId: string, checkLock = false) => {
+    async (profileId: string, checkLock = false, profileMeta?: PrivacyAccountProfile) => {
       const loaded = await loadLedgerState(profileId);
-      const materialized = runRecurringMaterialization(loaded);
+      let materialized = runRecurringMaterialization(loaded);
+
+      // 若是家庭多账号成员首次进入或缺少个性化昵称/头像，自动同步账号创建时设置的昵称、头像与签名
+      const curVaultForMeta = loadPrivacyVault();
+      const matchedProfile =
+        profileMeta || curVaultForMeta.profiles.find((p) => p.id === profileId) || null;
+      if (matchedProfile) {
+        const curNick = (materialized.settings.userNickname || '').trim();
+        const needsNickSync = !curNick || curNick === '我' || curNick === '时光旅人';
+        const needsAvatarSync = !materialized.settings.userAvatar && Boolean(matchedProfile.avatar);
+        const needsBioSync = !materialized.settings.userBio && Boolean(matchedProfile.bio);
+        if (needsNickSync || needsAvatarSync || needsBioSync) {
+          const nextNick = needsNickSync ? matchedProfile.displayName : curNick;
+          materialized = {
+            ...materialized,
+            settings: {
+              ...materialized.settings,
+              userNickname: nextNick,
+              userAvatar:
+                materialized.settings.userAvatar || matchedProfile.avatar || 'preset:shiba',
+              userBio:
+                materialized.settings.userBio ||
+                matchedProfile.bio ||
+                '认真记录每一天的小确幸 ✨',
+            },
+          };
+          await saveLedgerState(materialized, profileId, true);
+        }
+      }
+
       setActiveProfileId(profileId);
       activeProfileIdRef.current = profileId;
       setState(materialized);
@@ -476,18 +511,30 @@ export const App: React.FC = () => {
     setState((prev) => runRecurringMaterialization(prev));
   }, [todayDateKey, hydrated, runRecurringMaterialization]);
 
-  // 防抖异步持久化（按当前隐私账号空间 profileId 独立落盘，450ms 纯异步 IDB 零主线程卡顿！）
+  // 防抖异步持久化（按当前隐私账号空间 profileId 独立落盘，切空间期间严禁串写！）
   useEffect(() => {
-    if (!hydrated) return;
-    const timer = window.setTimeout(() => {
-      saveLedgerState(stateRef.current, activeProfileIdRef.current, false);
+    if (!hydrated || switchingProfileRef.current) return;
+    const capturedProfileId = activeProfileIdRef.current;
+    if (saveDebounceTimerRef.current) {
+      window.clearTimeout(saveDebounceTimerRef.current);
+    }
+    saveDebounceTimerRef.current = window.setTimeout(() => {
+      saveDebounceTimerRef.current = null;
+      if (switchingProfileRef.current || activeProfileIdRef.current !== capturedProfileId) return;
+      saveLedgerState(stateRef.current, capturedProfileId, false);
     }, 450);
-    return () => window.clearTimeout(timer);
+    return () => {
+      if (saveDebounceTimerRef.current) {
+        window.clearTimeout(saveDebounceTimerRef.current);
+        saveDebounceTimerRef.current = null;
+      }
+    };
   }, [state, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
     const flushNow = () => {
+      if (switchingProfileRef.current) return;
       saveLedgerState(stateRef.current, activeProfileIdRef.current, true);
     };
     const onVis = () => {
@@ -774,6 +821,15 @@ export const App: React.FC = () => {
 
   const syncPendingNative = useCallback(
     async (silentIfEmpty = false) => {
+      // 锁屏期间或非主管理员的家人独立空间，暂停把机主手机的后台通知/短信写入当前账本，彻底防止隐私串号！
+      if (isLockedRef.current || switchingProfileRef.current) return;
+      if (
+        privacyVaultRef.current.mode === 'multi_user' &&
+        privacyVaultRef.current.profiles.length > 0 &&
+        activeProfileIdRef.current !== DEFAULT_PROFILE_ID
+      ) {
+        return;
+      }
       setSyncing(true);
       try {
         await refreshPermissions();
@@ -1473,6 +1529,40 @@ export const App: React.FC = () => {
     [showToast]
   );
 
+  // === 原子安全切换隐私空间事务：立即落盘旧空间 + 阻断串写 + 重置全部页面内存态 ===
+  const performAtomicProfileSwitch = useCallback(
+    async (targetProfileId: string, profileMeta?: PrivacyAccountProfile) => {
+      switchingProfileRef.current = true;
+      if (saveDebounceTimerRef.current) {
+        window.clearTimeout(saveDebounceTimerRef.current);
+        saveDebounceTimerRef.current = null;
+      }
+      try {
+        // 先将旧空间强制同步落盘（IDB + localStorage 镜像），彻底防串号
+        await saveLedgerState(stateRef.current, activeProfileIdRef.current, true);
+        // 关闭全部打开的业务弹窗并复位 Tab，防止前一个家人的草稿或搜索残留
+        setSheetOpen(false);
+        setBookModalOpen(false);
+        setRecurringModalOpen(false);
+        setExportModalOpen(false);
+        setPrivacyModalOpen(false);
+        setEditingTx(null);
+        setActiveTab('home');
+        setMountedTabs({
+          home: true,
+          stats: false,
+          review: false,
+          pet: false,
+          settings: false,
+        });
+        await loadAndActivateProfile(targetProfileId, false, profileMeta);
+      } finally {
+        switchingProfileRef.current = false;
+      }
+    },
+    [loadAndActivateProfile]
+  );
+
   // === 自定义密码 & 家庭多账号独立空间解锁回调 ===
   const handleUnlockSinglePassword = useCallback(async (password: string) => {
     const res = await verifySinglePasscode(privacyVaultRef.current, password);
@@ -1491,9 +1581,7 @@ export const App: React.FC = () => {
       const res = await authenticateMultiUserAccount(privacyVaultRef.current, username, password);
       setPrivacyVault(res.vault);
       if (res.ok && res.profile) {
-        // 先将旧空间保存落盘，再无缝切入登录成功的独立隐私空间！
-        await saveLedgerState(stateRef.current, activeProfileIdRef.current);
-        await loadAndActivateProfile(res.profile.id, false);
+        await performAtomicProfileSwitch(res.profile.id, res.profile);
         lastUnlockedAtRef.current = Date.now();
         setIsLocked(false);
         setBioError(null);
@@ -1502,14 +1590,77 @@ export const App: React.FC = () => {
         setBioError(res.error || '账号名或密码不正确');
       }
     },
-    [loadAndActivateProfile, showToast]
+    [performAtomicProfileSwitch, showToast]
+  );
+
+  const handleSwitchToProfileDirect = useCallback(
+    async (profile: PrivacyAccountProfile, nextVault: PrivacyVaultConfig) => {
+      setPrivacyVault(nextVault);
+      await performAtomicProfileSwitch(profile.id, profile);
+      lastUnlockedAtRef.current = Date.now();
+      showToast(`已切换至「${profile.displayName}」的独立隐私空间`);
+    },
+    [performAtomicProfileSwitch, showToast]
+  );
+
+  const handleDisableMultiUserAndRestorePrimary = useCallback(
+    async (nextVault: PrivacyVaultConfig) => {
+      setPrivacyVault(nextVault);
+      if (activeProfileIdRef.current !== DEFAULT_PROFILE_ID) {
+        await performAtomicProfileSwitch(DEFAULT_PROFILE_ID);
+      }
+    },
+    [performAtomicProfileSwitch]
   );
 
   const handleLockAndSwitchAccount = useCallback(async () => {
-    await saveLedgerState(stateRef.current, activeProfileIdRef.current);
+    if (saveDebounceTimerRef.current) {
+      window.clearTimeout(saveDebounceTimerRef.current);
+      saveDebounceTimerRef.current = null;
+    }
+    await saveLedgerState(stateRef.current, activeProfileIdRef.current, true);
+    setSheetOpen(false);
+    setBookModalOpen(false);
+    setRecurringModalOpen(false);
+    setExportModalOpen(false);
+    setPrivacyModalOpen(false);
     setBioError(null);
     setIsLocked(true);
   }, []);
+
+  // === 设置顶栏「个人名片（头像/昵称/签名）」保存：同步当前空间、多人账本称呼及多账号 Profile ===
+  const handleUpdateUserProfile = useCallback(
+    (patch: { userNickname: string; userAvatar: string; userBio: string }) => {
+      setState((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          userNickname: patch.userNickname,
+          userAvatar: patch.userAvatar,
+          userBio: patch.userBio,
+        },
+        books: prev.books.map((b) => ({
+          ...b,
+          members: b.members.map((m) =>
+            m.deviceId === prev.settings.deviceId
+              ? { ...m, nickname: patch.userNickname }
+              : m
+          ),
+        })),
+      }));
+      const curVault = privacyVaultRef.current;
+      if (curVault.profiles.some((p) => p.id === activeProfileIdRef.current)) {
+        const nextVault = updatePrivacyProfileInfo(curVault, activeProfileIdRef.current, {
+          displayName: patch.userNickname,
+          avatar: patch.userAvatar,
+          bio: patch.userBio,
+        });
+        setPrivacyVault(nextVault);
+      }
+      showToast('个人名片与头像已保存 ✨');
+    },
+    [showToast]
+  );
 
   const openSettingsSection = useCallback(
     (section: SettingsSectionKey) => {
@@ -1691,7 +1842,8 @@ export const App: React.FC = () => {
           ? createPortal(<div className="toast-banner">{toast}</div>, document.body)
           : <div className="toast-banner">{toast}</div>)}
 
-      <main ref={mainScrollRef} className="scroll-container">
+      {/* 挂 key={activeProfileId}：每次切换家庭成员空间彻底重建所有视图内存态，杜绝任何草稿或搜索残留 */}
+      <main key={activeProfileId} ref={mainScrollRef} className="scroll-container">
         {mountedTabs.home && activeBook && (
           <div className={activeTab === 'home' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <HomeView
@@ -1901,6 +2053,13 @@ export const App: React.FC = () => {
               onOpenPrivacyModal={() => setPrivacyModalOpen(true)}
               onLockAndSwitchAccount={handleLockAndSwitchAccount}
               onOpenExportModal={() => setExportModalOpen(true)}
+              txCount={activeBookTransactions.length}
+              diaryCount={Object.keys(state.diaryEntries || {}).length}
+              petDays={Math.max(
+                1,
+                Math.floor((Date.now() - (state.pet.adoptedAt || Date.now())) / 86400_000) + 1
+              )}
+              onUpdateUserProfile={handleUpdateUserProfile}
               fxLiveStatus={fxLiveStatus}
               onNotify={showToast}
             />
@@ -1992,8 +2151,13 @@ export const App: React.FC = () => {
       <PrivacyAccountModal
         open={privacyModalOpen}
         vault={privacyVault}
+        currentNickname={state.settings.userNickname}
+        currentAvatar={state.settings.userAvatar}
+        currentBio={state.settings.userBio}
         onClose={() => setPrivacyModalOpen(false)}
         onVaultChanged={(next) => setPrivacyVault(next)}
+        onSwitchToProfileDirect={handleSwitchToProfileDirect}
+        onDisableMultiUserAndRestorePrimary={handleDisableMultiUserAndRestorePrimary}
         onLockAndSwitchAccount={handleLockAndSwitchAccount}
         onNotify={showToast}
       />

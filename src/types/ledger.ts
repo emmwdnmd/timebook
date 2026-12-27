@@ -372,7 +372,9 @@ export interface AppSettings {
   screenshotWatchEnabled: boolean; // 三指截屏自动离线 OCR 识账开关
   deleteScreenshotDefault: boolean; // 审核确认入账后是否默认勾选顺手删掉截图
   deviceId: string; // 本机唯一匿名 ID（用于多人账本管理员鉴权）
-  userNickname: string; // 我在多人账本中的称呼（如：我、老公、老婆、爸爸）
+  userNickname: string; // 我的昵称（显示于设置个人名片与多人账本称呼）
+  userAvatar?: string; // 个人头像（内置 'preset:xxx' 或相册裁剪压缩后的 data:image/jpeg Base64）
+  userBio?: string; // 个性签名 / 记账座右铭
   activeBookId: string; // 当前选中的账本 ID
   diaryFontId?: DiaryFontId; // 默认手绘日记正文字体偏好（缺省 'pencil' 铅笔手写体）
   customDiaryTags?: string[]; // 用户自定义加入的日记主题库（离线永久保存）

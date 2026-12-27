@@ -15,6 +15,8 @@ export interface PrivacyAccountProfile {
   id: string; // 'default'（老用户原数据无缝归入）或 'usr_xxx'
   username: string; // 登录账号名（唯一，不区分大小写）
   displayName: string; // 昵称
+  avatar?: string; // 账号专属头像（preset:xxx 或压缩 Base64，仅在登录本人空间或管理员界面展示）
+  bio?: string; // 个性签名
   saltHex: string;
   passwordHash: string;
   allowBiometric: boolean;
@@ -147,6 +149,16 @@ export function isVaultLockRequired(vault: PrivacyVaultConfig, biometricEnabled:
   return false;
 }
 
+/**
+ * 判断当前是否为主空间管理员：
+ * - 只有主空间（DEFAULT_PROFILE_ID）拥有创建/管理/删除其他家庭成员空间的权限；
+ * - 普通家庭成员登录自己空间后，无法查看本机其他任何家人的账号列表，彻底防止隐私泄露或误改他人密码！
+ */
+export function isPrimaryPrivacyAdmin(vault: PrivacyVaultConfig): boolean {
+  if (vault.mode !== 'multi_user' || vault.profiles.length === 0) return true;
+  return vault.activeProfileId === DEFAULT_PROFILE_ID;
+}
+
 export function getLockoutRemainingSeconds(vault: PrivacyVaultConfig, nowMs = Date.now()): number {
   if (!vault.lockoutUntilMs || vault.lockoutUntilMs <= nowMs) return 0;
   return Math.ceil((vault.lockoutUntilMs - nowMs) / 1000);
@@ -236,6 +248,8 @@ export async function createPrivacyAccount(
   params: {
     username: string;
     displayName?: string;
+    avatar?: string;
+    bio?: string;
     password: string;
     allowBiometric?: boolean;
   }
@@ -255,6 +269,8 @@ export async function createPrivacyAccount(
     id: isFirst ? DEFAULT_PROFILE_ID : `usr_${Date.now()}_${randomSaltHex(3)}`,
     username: uname,
     displayName: (params.displayName || uname).trim(),
+    avatar: params.avatar || (isFirst ? 'preset:shiba' : 'preset:book'),
+    bio: params.bio?.trim() || '我的专属离线小账本 ✨',
     saltHex,
     passwordHash,
     allowBiometric: Boolean(params.allowBiometric),
@@ -271,6 +287,63 @@ export async function createPrivacyAccount(
   };
   savePrivacyVault(next);
   return { vault: next, profile };
+}
+
+/**
+ * 同步更新某个隐私账号的昵称/头像/签名（与设置顶部个人资料卡双向联动）
+ */
+export function updatePrivacyProfileInfo(
+  vault: PrivacyVaultConfig,
+  profileId: string,
+  patch: { displayName?: string; avatar?: string; bio?: string }
+): PrivacyVaultConfig {
+  if (!vault.profiles.some((p) => p.id === profileId)) return vault;
+  const next: PrivacyVaultConfig = {
+    ...vault,
+    profiles: vault.profiles.map((p) =>
+      p.id === profileId
+        ? {
+            ...p,
+            ...(patch.displayName !== undefined ? { displayName: patch.displayName.trim() || p.displayName } : {}),
+            ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
+            ...(patch.bio !== undefined ? { bio: patch.bio.trim() } : {}),
+          }
+        : p
+    ),
+  };
+  savePrivacyVault(next);
+  return next;
+}
+
+/**
+ * 退出家庭多账号锁模式（保留主空间全部历史数据，切回自由进入；若曾建过其他家庭成员，其独立加密数据不会误删，下次仍可管理）
+ */
+export function disableMultiUserMode(vault: PrivacyVaultConfig): PrivacyVaultConfig {
+  const next: PrivacyVaultConfig = {
+    ...vault,
+    mode: 'none',
+    activeProfileId: DEFAULT_PROFILE_ID,
+    failedAttempts: 0,
+    lockoutUntilMs: 0,
+  };
+  savePrivacyVault(next);
+  return next;
+}
+
+/**
+ * 在已解锁状态下输入某账号的密码进行安全验证并直接切换进入该空间
+ */
+export async function verifyAndSwitchProfile(
+  vault: PrivacyVaultConfig,
+  profileId: string,
+  password: string,
+  nowMs = Date.now()
+): Promise<{ ok: boolean; profile?: PrivacyAccountProfile; vault: PrivacyVaultConfig; error?: string }> {
+  const target = vault.profiles.find((p) => p.id === profileId);
+  if (!target) {
+    return { ok: false, vault, error: '目标账号不存在' };
+  }
+  return authenticateMultiUserAccount(vault, target.username, password, nowMs);
 }
 
 /**

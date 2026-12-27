@@ -1,13 +1,13 @@
 {
-  "version": "2.3.1",
-  "versionCode": 63,
-  "title": "时光记本 v2.3.1（校准图标完整比例 & 按月红增绿减本月盈余）",
+  "version": "2.4.0",
+  "versionCode": 64,
+  "title": "时光记本 v2.4.0（设置个人头像名片卡 & 家庭多账号空间全面加固）",
   "releaseDate": "2026-12-27",
-  "apkFileName": "TimeBook-v2.3.1-android.apk",
-  "apkSize": 38491346,
-  "sha256": "13f4ebf703146155e192ff927fd3a3dffb53237ccbbf3a0d4845b319d6c835f7",
-  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.3.1/TimeBook-v2.3.1-android.apk",
-  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.3.1",
+  "apkFileName": "TimeBook-v2.4.0-android.apk",
+  "apkSize": 38499966,
+  "sha256": "efc8934a125a9156723584466a624fe6bc9ab66c6dfeaaa87c3fdf240061d108",
+  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.4.0/TimeBook-v2.4.0-android.apk",
+  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.4.0",
   "directUrls": [],
   "mirrorPrefixes": [
     {
@@ -28,8 +28,8 @@
     }
   ],
   "highlights": [
-    "精准校准 Android 桌面自适应图标 65% 安全视区比例，焦糖手账本、顶部双耳与两侧流金藤蔓 100% 完整不被裁切",
-    "流水页「按某一月查看」与日历快速选月网格全面新增本月盈余数字（红增 #E11D48 / 绿减 #059669，精确到小数点后两位）",
-    "年份顶栏同步显示该年年度盈余汇总，一眼掌握全年每月盈亏走势"
+    "设置页顶部全新「我的个人名片与头像卡」：支持相册自选裁剪头像与 10 款手绘预设头像、昵称/签名定制与记账/日记/相伴天数展示",
+    "全面重构家庭多账号独立空间：主管理员与普通成员严格权限隔离（普通成员绝不可见其他家人账号列表）、原子切换防串号且拦截机主短信串入家人空间",
+    "支持验证密码一键切入家人空间，以及带 3 秒防呆确认的安全退出多账号模式（主账单零丢失）"
   ]
 }

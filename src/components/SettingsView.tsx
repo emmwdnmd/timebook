@@ -26,7 +26,6 @@ import {
   KeyRound,
   Loader2,
   Lock,
-  LogOut,
   Mail,
   MessageSquareText,
   Palette,
@@ -40,7 +39,6 @@ import {
   Sparkles,
   Trash2,
   Upload,
-  Users,
   Wallet,
 } from 'lucide-react';
 import {
@@ -63,6 +61,7 @@ import {
   getExchangeRate,
 } from '../services/currencyEngine';
 import { PrivacyVaultConfig } from '../services/privacyVault';
+import { UserProfileCard } from './UserProfileCard';
 import { parseRawEventOffline } from '../services/parserEngine';
 import {
   AI_PROVIDER_PRESETS,
@@ -133,6 +132,14 @@ interface SettingsViewProps {
   onOpenPrivacyModal?: () => void;
   onLockAndSwitchAccount?: () => void;
   onOpenExportModal?: () => void;
+  txCount?: number;
+  diaryCount?: number;
+  petDays?: number;
+  onUpdateUserProfile?: (patch: {
+    userNickname: string;
+    userAvatar: string;
+    userBio: string;
+  }) => void;
   fxLiveStatus?: FxLiveStatus;
   onNotify: (msg: string) => void;
 }
@@ -230,6 +237,10 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
   onOpenPrivacyModal,
   onLockAndSwitchAccount,
   onOpenExportModal,
+  txCount = 0,
+  diaryCount = 0,
+  petDays = 1,
+  onUpdateUserProfile,
   fxLiveStatus = 'live',
   onNotify,
 }) => {
@@ -728,8 +739,30 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 0. 隐私安全中心（指纹锁 + 自定义密码 + 家庭多账号独立空间） */}
-      <div className="neon-card-accent p-3.5 space-y-2.5">
+      {/* 0. 我的个人名片与头像卡（随家庭多账号空间独立隔离，点击即可更换头像、改昵称、写签名或快速切换家人空间） */}
+      <UserProfileCard
+        nickname={settings.userNickname}
+        avatar={settings.userAvatar}
+        bio={settings.userBio}
+        txCount={txCount}
+        diaryCount={diaryCount}
+        petDays={petDays}
+        privacyVault={privacyVault}
+        onUpdateProfile={(patch) => {
+          if (onUpdateUserProfile) {
+            onUpdateUserProfile(patch);
+          } else {
+            onUpdateSettings(patch);
+            onNotify('个人资料已保存');
+          }
+        }}
+        onOpenPrivacyModal={onOpenPrivacyModal}
+        onLockAndSwitchAccount={onLockAndSwitchAccount}
+        onNotify={onNotify}
+      />
+
+      {/* 1. 指纹与密码安全锁 */}
+      <div className="neon-card p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div
@@ -744,7 +777,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 flex-nowrap">
                 <span className="text-sm font-bold whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
-                  指纹与隐私空间
+                  硬件指纹解锁
                 </span>
                 {settings.biometricLockEnabled && (
                   <span
@@ -759,7 +792,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
                 )}
               </div>
               <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                指纹锁 · 自定义密码 · 家庭多账号独立隔离空间
+                进入应用验证指纹，守护个人财务与手绘日记隐私
               </div>
             </div>
           </div>
@@ -781,58 +814,6 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
             {bioChecking ? '检测中' : settings.biometricLockEnabled ? '关指纹' : '开指纹'}
           </button>
         </div>
-
-        {/* 密码锁 & 家庭多账号独立空间快捷入口 */}
-        {onOpenPrivacyModal && (
-          <div
-            className="pt-2 flex items-center justify-between gap-2"
-            style={{ borderTop: '1px solid var(--border-subtle)' }}
-          >
-            <button
-              type="button"
-              onClick={onOpenPrivacyModal}
-              className="flex-1 px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer text-left"
-              style={{
-                background: 'var(--bg-input)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <span className="flex items-center gap-1.5 min-w-0 truncate">
-                {privacyVault?.mode === 'multi_user' ? (
-                  <Users size={14} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
-                ) : (
-                  <KeyRound size={14} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
-                )}
-                <span className="truncate">
-                  {privacyVault?.mode === 'multi_user'
-                    ? `家庭空间：${
-                        privacyVault.profiles.find((p) => p.id === privacyVault.activeProfileId)
-                          ?.displayName || '已开启'
-                      }（${privacyVault.profiles.length}人隔离）`
-                    : privacyVault?.mode === 'passcode'
-                    ? '自定义密码锁已开启（点此修改）'
-                    : '设置密码锁 / 家庭多账号独立空间'}
-                </span>
-              </span>
-              <ChevronRight size={14} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
-            </button>
-
-            {privacyVault && privacyVault.mode !== 'none' && onLockAndSwitchAccount && (
-              <button
-                type="button"
-                onClick={onLockAndSwitchAccount}
-                className="px-2.5 py-2 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                style={{
-                  background: 'color-mix(in srgb, var(--neon-primary) 14%, var(--bg-input))',
-                  color: 'var(--neon-primary)',
-                }}
-              >
-                <LogOut size={12} />
-                <span>{privacyVault.mode === 'multi_user' ? '换账号' : '锁屏'}</span>
-              </button>
-            )}
-          </div>
-        )}
 
         {settings.biometricLockEnabled && (
           <label

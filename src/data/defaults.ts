@@ -116,7 +116,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   screenshotWatchEnabled: true, // 授完相册权限后自动生效：三指下滑截屏秒识账单
   deleteScreenshotDefault: false, // 审核弹窗中提供「入账后顺手删掉这张截图」勾选框
   deviceId: '',
-  userNickname: '我',
+  userNickname: '时光旅人',
+  userAvatar: 'preset:shiba',
+  userBio: '认真记录每一天的小确幸 ✨',
   activeBookId: PERSONAL_BOOK_ID,
 };
 
