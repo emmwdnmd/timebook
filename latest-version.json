@@ -1,13 +1,13 @@
 {
-  "version": "2.2.3",
-  "versionCode": 61,
-  "title": "时光记本 v2.2.3（修复短信日期弹窗层级 & 全站 8 处体验修复）",
+  "version": "2.3.0",
+  "versionCode": 62,
+  "title": "时光记本 v2.3.0（流金装饰新图标 · 统一日/月入口 · 品牌流金开屏动画）",
   "releaseDate": "2026-12-27",
-  "apkFileName": "TimeBook-v2.2.3-android.apk",
-  "apkSize": 37908458,
-  "sha256": "b3e281e56b395c3f969e77f01efc7d20324e4f886c2f64706b7485dea59c3f01",
-  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.2.3/TimeBook-v2.2.3-android.apk",
-  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.2.3",
+  "apkFileName": "TimeBook-v2.3.0-android.apk",
+  "apkSize": 38794950,
+  "sha256": "78b800fc74d87b1a017dba817620356cef4952c9f5343eeffb38a4a17280b7ab",
+  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.3.0/TimeBook-v2.3.0-android.apk",
+  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.3.0",
   "directUrls": [],
   "mirrorPrefixes": [
     {
@@ -28,8 +28,8 @@
     }
   ],
   "highlights": [
-    "修复同步短信时点「选日期」日历弹窗跑到当前弹窗底下的层级 Bug，且关闭子弹窗不再误关父弹窗",
-    "重构全站弹窗与遮罩层级：全局 Toast 永远浮在最顶层、隐私锁屏永远严密遮盖引导与全部弹窗、修复多处嵌套弹窗互相压盖",
-    "修复日历月度/每日收支未按本国主货币过滤外币的统计 Bug，以及切月/回到当日未退出批量多选的交互细节"
+    "全新精修「流金浮雕装饰版」App 图标：立体流沙沙漏 + 欧式烫金卷草花纹 + 零白边全平台自适应图标替换",
+    "彻底理顺流水页日/月切换入口：砍掉重复控件与跳动微条，合并为右上角唯一时间胶囊与「按某一天 / 按某一月」统一双切面板",
+    "新增品牌流金星轨开屏动画与真后台并发预加载：离线账本、字体、资源与权限彻底加载就绪后再丝滑进入，零闪白不卡顿"
   ]
 }

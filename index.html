@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#F3F6FB" />
+    <meta name="theme-color" content="#F5ECE0" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="时光记本" />
@@ -14,6 +14,25 @@
     <link rel="icon" type="image/png" href="./icon-512.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <title>时光记本</title>
+    <script>
+      // 0ms 首帧主题底色预注：冷启动瞬间即跟随用户上次所选皮肤，彻底杜绝闪白/闪黑
+      (function () {
+        try {
+          var raw = localStorage.getItem('timebook_boot_theme_v1');
+          if (!raw) return;
+          var t = JSON.parse(raw);
+          var root = document.documentElement;
+          if (t && t.bgBase) {
+            root.style.setProperty('--bg-base', t.bgBase);
+            root.style.backgroundColor = t.bgBase;
+          }
+          if (t && t.textPrimary) root.style.setProperty('--text-primary', t.textPrimary);
+          if (t && t.textMuted) root.style.setProperty('--text-muted', t.textMuted);
+          if (t && t.neonPrimary) root.style.setProperty('--neon-primary', t.neonPrimary);
+          if (t && t.neonSecondary) root.style.setProperty('--neon-secondary', t.neonSecondary);
+        } catch (_) {}
+      })();
+    </script>
     <style>
       @font-face {
         font-family: 'TimeBookPencil';

@@ -860,3 +860,162 @@ button:not(:disabled):active {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* ==================== 首次冷启动 · 品牌流金开屏动画（纯 GPU 合成） ==================== */
+.launch-splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bg-base);
+  background-image:
+    radial-gradient(circle at 22% 18%, color-mix(in srgb, #e6b65c 24%, transparent), transparent 48%),
+    radial-gradient(circle at 82% 76%, color-mix(in srgb, var(--neon-primary) 18%, transparent), transparent 52%);
+  overflow: hidden;
+  transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.launch-splash-exit {
+  opacity: 0;
+  transform: scale(1.045);
+  pointer-events: none;
+}
+
+.launch-splash-glow {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  filter: blur(42px);
+  opacity: 0.48;
+  will-change: transform, opacity;
+}
+
+.launch-splash-glow-1 {
+  width: 240px;
+  height: 240px;
+  top: 18%;
+  left: -40px;
+  background: radial-gradient(circle, rgba(230, 182, 92, 0.52), transparent 70%);
+  animation: launchGlowDrift 4.8s ease-in-out infinite alternate;
+}
+
+.launch-splash-glow-2 {
+  width: 220px;
+  height: 220px;
+  bottom: 16%;
+  right: -36px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--neon-primary) 36%, transparent), transparent 70%);
+  animation: launchGlowDrift 5.4s ease-in-out infinite alternate-reverse;
+}
+
+.launch-orbit-outer {
+  animation: launchSpinCcw 9.5s linear infinite;
+  will-change: transform;
+}
+
+.launch-orbit-inner {
+  animation: launchSpinCw 6.5s linear infinite;
+  will-change: transform;
+}
+
+.launch-icon-float {
+  animation: launchIconEnter 0.68s cubic-bezier(0.22, 1.28, 0.36, 1) both,
+    launchIconBreathe 2.8s ease-in-out 0.68s infinite;
+  will-change: transform, opacity;
+}
+
+.launch-icon-sheen {
+  position: absolute;
+  inset: -20%;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 32%,
+    rgba(255, 248, 224, 0.55) 48%,
+    rgba(246, 212, 134, 0.25) 54%,
+    transparent 68%
+  );
+  transform: translateX(-115%);
+  animation: launchSheenSweep 1.9s cubic-bezier(0.22, 1, 0.36, 1) 0.28s infinite;
+}
+
+.launch-title-reveal {
+  animation: launchTitleUp 0.62s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+  will-change: transform, opacity;
+}
+
+@keyframes launchSpinCw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes launchSpinCcw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes launchIconEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.76) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes launchIconBreathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.022);
+  }
+}
+
+@keyframes launchSheenSweep {
+  0% {
+    transform: translateX(-115%);
+  }
+  45%,
+  100% {
+    transform: translateX(125%);
+  }
+}
+
+@keyframes launchTitleUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes launchGlowDrift {
+  from {
+    transform: translate3d(0, 0, 0) scale(0.95);
+    opacity: 0.36;
+  }
+  to {
+    transform: translate3d(18px, -14px, 0) scale(1.08);
+    opacity: 0.58;
+  }
+}

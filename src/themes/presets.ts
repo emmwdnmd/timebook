@@ -453,6 +453,20 @@ export function applyTheme(
     if (metaTheme) {
       metaTheme.setAttribute('content', customTheme.palette.bgBase);
     }
+    try {
+      localStorage.setItem(
+        'timebook_boot_theme_v1',
+        JSON.stringify({
+          bgBase: customTheme.palette.bgBase,
+          textPrimary: built.vars['--text-primary'],
+          textMuted: built.vars['--text-muted'],
+          neonPrimary: customTheme.palette.primary,
+          neonSecondary: customTheme.palette.secondary,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
     return {
       id: (customTheme.decorStyle !== 'none' ? customTheme.decorStyle : themeId) as ThemeId,
       name: customTheme.name,
@@ -478,6 +492,20 @@ export function applyTheme(
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
     metaTheme.setAttribute('content', preset.vars['--bg-base']);
+  }
+  try {
+    localStorage.setItem(
+      'timebook_boot_theme_v1',
+      JSON.stringify({
+        bgBase: preset.vars['--bg-base'],
+        textPrimary: preset.vars['--text-primary'],
+        textMuted: preset.vars['--text-muted'],
+        neonPrimary: preset.vars['--neon-primary'],
+        neonSecondary: preset.vars['--neon-secondary'],
+      })
+    );
+  } catch {
+    // ignore storage errors
   }
   return preset;
 }

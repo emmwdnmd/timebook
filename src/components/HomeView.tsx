@@ -49,7 +49,7 @@ import {
 } from '../services/currencyEngine';
 import { getRecurringItemsForDate } from '../services/recurringEngine';
 import { IconBadge } from './IconBadge';
-import { DatePickerModal } from './DatePickerModal';
+import { HolidayCalendar } from './HolidayCalendar';
 import { CurrencyVaultCard } from './CurrencyVaultCard';
 import { FxLiveStatus } from './CurrencyPickerModal';
 import { SafeDeleteModal } from './SafeDeleteModal';
@@ -156,7 +156,10 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
       setSelectedDayKey((cur) => (cur === prevToday ? todayKey : cur));
     }
   }, [todayKey]);
-  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [timePickerOpen, setTimePickerOpen] = useState(false);
+  const [timePickerTab, setTimePickerTab] = useState<'day' | 'month'>('day');
+  const [calendarYear, setCalendarYear] = useState(() => new Date().getFullYear());
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date().getMonth() + 1);
   const [filterType, setFilterType] = useState<'all' | 'expense' | 'income' | 'auto'>('all');
   const [searchText, setSearchText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -166,7 +169,6 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
   const [smsSyncModalOpen, setSmsSyncModalOpen] = useState(false);
   const [balanceBreakdownOpen, setBalanceBreakdownOpen] = useState(false);
-  const [monthPickerOpen, setMonthPickerOpen] = useState(false);
   const [pickerYear, setPickerYear] = useState(() => new Date().getFullYear());
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -175,13 +177,12 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     if (!isActive) {
       setSearchOpen(false);
       setToolsOpen(false);
-      setCalendarOpen(false);
+      setTimePickerOpen(false);
       setBatchMode(false);
       setSelectedTxIds([]);
       setBatchDeleteModalOpen(false);
       setSmsSyncModalOpen(false);
       setBalanceBreakdownOpen(false);
-      setMonthPickerOpen(false);
     }
   }, [isActive]);
 
@@ -295,7 +296,19 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     setBatchMode(false);
     setSelectedTxIds([]);
     setBalanceBreakdownOpen(false);
-    setMonthPickerOpen(false);
+    setTimePickerOpen(false);
+  };
+
+  const openUnifiedTimePicker = (initialTab: 'day' | 'month') => {
+    hapticLight();
+    const baseDate = selectedDayKey || `${activeMonthKey}-01`;
+    const y = Number(baseDate.slice(0, 4)) || new Date().getFullYear();
+    const m = Number(baseDate.slice(5, 7)) || new Date().getMonth() + 1;
+    setCalendarYear(y);
+    setCalendarMonth(m);
+    setPickerYear(selectedDayKey ? y : currentMonthDate.getFullYear());
+    setTimePickerTab(initialTab);
+    setTimePickerOpen(true);
   };
 
   const handleReturnToday = () => {
@@ -304,7 +317,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
     setSelectedDayKey(todayKey);
     setBatchMode(false);
     setSelectedTxIds([]);
-    setMonthPickerOpen(false);
+    setTimePickerOpen(false);
     setBalanceBreakdownOpen(false);
   };
 
@@ -469,65 +482,100 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
             </button>
           )}
 
-          {/* 今日 / 整月紧凑合体切换胶囊（弹性滑动底块） */}
-          <div
-            className="relative grid grid-cols-2 p-0.5 rounded-xl text-[11px] font-semibold"
-            style={{
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border-subtle)',
-            }}
-          >
+          {/* 统一极简时间入口：按日 / 按月合二为一，彻底告别多处重复控件 */}
+          {selectedDayKey === null ? (
             <div
-              className="seg-indicator absolute top-0.5 bottom-0.5 left-0.5 rounded-lg pointer-events-none"
+              className="flex items-center gap-0.5 px-1 h-8 rounded-xl text-[11px] font-bold tabular-nums"
               style={{
-                width: 'calc((100% - 4px) / 2)',
-                transform: `translateX(${selectedDayKey === null ? 100 : 0}%)`,
-                opacity: selectedDayKey === todayKey || selectedDayKey === null ? 1 : 0,
-                background: 'var(--neon-primary)',
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-strong)',
               }}
-            />
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  hapticLight();
+                  setMonthOffset((m) => m - 1);
+                  setSelectedTxIds([]);
+                }}
+                className="p-1 rounded-lg cursor-pointer active:scale-90"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-label="上个月"
+              >
+                <ChevronLeft size={13} />
+              </button>
+              <button
+                type="button"
+                onClick={() => openUnifiedTimePicker('month')}
+                className="px-1 py-0.5 rounded-lg inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap active:scale-95"
+                style={{ color: 'var(--text-primary)' }}
+                title="切换按日或按月查看流水"
+              >
+                <span>
+                  {currentMonthDate.getFullYear() === new Date().getFullYear()
+                    ? `${currentMonthDate.getMonth() + 1}月`
+                    : `${String(currentMonthDate.getFullYear()).slice(2)}年${currentMonthDate.getMonth() + 1}月`}
+                </span>
+                <ChevronDown size={11} style={{ color: 'var(--neon-primary)' }} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  hapticLight();
+                  setMonthOffset((m) => Math.min(0, m + 1));
+                  setSelectedTxIds([]);
+                }}
+                disabled={monthOffset >= 0}
+                className="p-1 rounded-lg cursor-pointer disabled:opacity-30 active:scale-90"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-label="下个月"
+              >
+                <ChevronRight size={13} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openUnifiedTimePicker('day')}
+              className="h-8 px-2.5 rounded-xl inline-flex items-center gap-1 text-[11.5px] font-bold tabular-nums cursor-pointer whitespace-nowrap transition-transform active:scale-95"
+              style={{
+                background:
+                  selectedDayKey === todayKey
+                    ? 'var(--bg-card)'
+                    : 'color-mix(in srgb, var(--neon-primary) 13%, var(--bg-card))',
+                color: selectedDayKey === todayKey ? 'var(--text-primary)' : 'var(--neon-primary)',
+                border: '1px solid var(--border-strong)',
+              }}
+              title="点击切换查看任意日期或整月流水"
+            >
+              <CalendarDays size={13} style={{ color: 'var(--neon-primary)' }} />
+              <span>
+                {selectedDayKey === todayKey
+                  ? '今天'
+                  : selectedDayKey.startsWith(`${new Date().getFullYear()}-`)
+                  ? `${Number(selectedDayKey.slice(5, 7))}月${Number(selectedDayKey.slice(8, 10))}日`
+                  : `${selectedDayKey.slice(2, 4)}/${selectedDayKey.slice(5, 7)}/${selectedDayKey.slice(8, 10)}`}
+              </span>
+              <ChevronDown size={11} style={{ color: 'var(--neon-primary)' }} />
+            </button>
+          )}
+
+          {/* 只要不在「今天」视图，右上角紧挨一个清爽小药丸一键秒回今天 */}
+          {selectedDayKey !== todayKey && (
             <button
               type="button"
               onClick={handleReturnToday}
-              className="relative z-10 px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+              className="h-8 px-2 rounded-xl text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap active:scale-95"
               style={{
-                color: selectedDayKey === todayKey ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+                background: 'var(--neon-primary)',
+                color: 'var(--on-neon-primary)',
               }}
+              title="一键回到今日流水"
             >
-              今日
+              <RotateCcw size={11} />
+              <span>今天</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setSelectedDayKey(null)}
-              className="relative z-10 px-2.5 py-1 rounded-lg cursor-pointer transition-colors whitespace-nowrap"
-              style={{
-                color: selectedDayKey === null ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
-              }}
-            >
-              整月
-            </button>
-          </div>
-
-          {/* 右上角总览节日日历入口按钮 */}
-          <button
-            type="button"
-            onClick={() => setCalendarOpen(true)}
-            className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition-transform active:scale-95"
-            style={{
-              background:
-                selectedDayKey && selectedDayKey !== todayKey
-                  ? 'var(--neon-primary)'
-                  : 'var(--bg-card)',
-              color:
-                selectedDayKey && selectedDayKey !== todayKey
-                  ? 'var(--on-neon-primary)'
-                  : 'var(--neon-primary)',
-              border: '1px solid var(--border-strong)',
-            }}
-            title="打开总览日历查看指定某一天"
-          >
-            <CalendarDays size={16} />
-          </button>
+          )}
         </div>
       </div>
 
@@ -558,109 +606,26 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         </div>
       )}
 
-      {/* 仅当查看整月或选定历史单日时才展示的月份快跳/日期微条 + 一键回到当日（平时零占位！） */}
-      {(!selectedDayKey || selectedDayKey !== todayKey) && (
-        <div className="motion-expand flex items-center justify-between gap-2 px-0.5">
-          {!selectedDayKey ? (
-            <div
-              className="flex items-center gap-0.5 px-1.5 py-1 rounded-full text-[11px] font-semibold tabular-nums"
-              style={{
-                background: 'var(--bg-card)',
-                border: '1px solid var(--border-strong)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  hapticLight();
-                  setMonthOffset((m) => m - 1);
-                  setSelectedTxIds([]);
-                }}
-                className="p-1 rounded-full cursor-pointer active:scale-90"
-                style={{ color: 'var(--text-secondary)' }}
-                aria-label="上个月"
-              >
-                <ChevronLeft size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  hapticLight();
-                  setPickerYear(currentMonthDate.getFullYear());
-                  setMonthPickerOpen(true);
-                }}
-                className="px-1.5 py-0.5 rounded-full inline-flex items-center gap-0.5 cursor-pointer active:scale-95"
-                style={{ color: 'var(--text-primary)' }}
-                title="点击快速跳转任意年份和月份"
-              >
-                <span>
-                  {currentMonthDate.getFullYear()}年{String(currentMonthDate.getMonth() + 1).padStart(2, '0')}月
-                </span>
-                <ChevronDown size={12} style={{ color: 'var(--neon-primary)' }} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  hapticLight();
-                  setMonthOffset((m) => Math.min(0, m + 1));
-                  setSelectedTxIds([]);
-                }}
-                disabled={monthOffset >= 0}
-                className="p-1 rounded-full cursor-pointer disabled:opacity-30 active:scale-90"
-                style={{ color: 'var(--text-secondary)' }}
-                aria-label="下个月"
-              >
-                <ChevronRight size={14} />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                hapticLight();
-                setCalendarOpen(true);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer active:scale-95"
-              style={{
-                background: 'color-mix(in srgb, var(--neon-primary) 13%, var(--bg-card))',
-                color: 'var(--neon-primary)',
-                border: '1px solid var(--border-strong)',
-              }}
-              title="点击重新选择其他日期"
-            >
-              <CalendarDays size={12} />
-              <span className="tabular-nums">{selectedDayKey}</span>
-              <ChevronDown size={11} />
-            </button>
-          )}
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10.5px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
-              共 {scopedTransactions.length} 笔
-            </span>
-            <button
-              type="button"
-              onClick={handleReturnToday}
-              className="px-2.5 py-1 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap active:scale-95"
-              style={{
-                background: 'color-mix(in srgb, var(--neon-primary) 14%, var(--bg-card))',
-                color: 'var(--neon-primary)',
-                border: '1px solid var(--border-strong)',
-              }}
-            >
-              <RotateCcw size={10.5} />
-              <span>回到当日</span>
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 2. 紧凑霓虹资产主卡 */}
       <div className="neon-card-accent p-4 relative overflow-hidden">
         <div key={selectedDayKey || activeMonthKey} className="motion-pop flex items-start justify-between gap-2">
           <div>
-            <div className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
-              <span>{selectedDayKey ? `${selectedDayKey} 支出` : '本月总支出'}</span>
+            <div className="text-xs flex items-center gap-1.5 flex-wrap" style={{ color: 'var(--text-secondary)' }}>
+              <span>
+                {selectedDayKey === todayKey
+                  ? '今日支出'
+                  : selectedDayKey
+                  ? `${selectedDayKey} 支出`
+                  : monthOffset === 0
+                  ? `${currentMonthDate.getMonth() + 1}月支出`
+                  : `${currentMonthDate.getFullYear()}年${String(currentMonthDate.getMonth() + 1).padStart(2, '0')}月 支出`}
+              </span>
+              <span
+                className="text-[10px] px-1.5 py-0.5 rounded-full tabular-nums"
+                style={{ background: 'var(--bg-input)', color: 'var(--text-muted)' }}
+              >
+                {scopedTransactions.length}笔
+              </span>
               {selectedHoliday && (
                 <span
                   className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold"
@@ -685,7 +650,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           <div className="text-right space-y-1.5">
             <div>
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {selectedDayKey ? '当日盈亏' : '本月结余'}
+                {selectedDayKey ? '当日盈亏' : monthOffset === 0 ? '本月结余' : '该月结余'}
               </div>
               <div
                 className="text-base font-bold tabular-nums leading-tight mt-0.5"
@@ -725,7 +690,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         <div className="grid grid-cols-2 gap-3 mt-4 pt-3.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
           <div>
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {selectedDayKey ? '当日收入' : '本月收入'}
+              {selectedDayKey ? '当日收入' : monthOffset === 0 ? '本月收入' : '该月收入'}
             </div>
             <div
               className="text-base font-semibold tabular-nums mt-0.5"
@@ -1480,27 +1445,8 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         </div>
       )}
 
-      {/* 右上角总览节日日历弹窗：点击任意日期精准查看当天流水 */}
-      <DatePickerModal
-        open={calendarOpen}
-        title="总览日历 · 选择某一天查看当日流水"
-        selectedDate={selectedDayKey || todayKey}
-        transactions={transactions}
-        aiReviews={aiReviews}
-        dailyNotes={dailyNotes}
-        schedules={schedules}
-        currencySymbol={settings.currencySymbol}
-        primaryCurrency={primaryCurrency}
-        dailyBudget={settings.dailyBudget}
-        onSelect={(dateKey) => {
-          setSelectedDayKey(dateKey);
-          setSelectedTxIds([]);
-        }}
-        onClose={() => setCalendarOpen(false)}
-      />
-
-      {/* 流水页快速跳转任意年份与月份弹窗（带账单笔数圆点标注 + 一键回本月/回到当日） */}
-      {monthPickerOpen &&
+      {/* 统一「切换查看时间」弹窗：按日（节日日历）与按月（12个月网格）合二为一，彻底理顺！ */}
+      {timePickerOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
@@ -1508,144 +1454,214 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
             style={{ zIndex: 92 }}
             onClick={(e) => {
               e.stopPropagation();
-              setMonthPickerOpen(false);
+              setTimePickerOpen(false);
             }}
           >
-            <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-panel" style={{ maxHeight: '88vh' }} onClick={(e) => e.stopPropagation()}>
+              {/* 顶栏 + 按日 / 按月 弹性切换滑块 */}
               <div
-                className="px-4 pt-4 pb-3 flex items-center justify-between gap-2"
+                className="px-4 pt-4 pb-3 space-y-2.5 shrink-0"
                 style={{ borderBottom: '1px solid var(--border-subtle)' }}
               >
-                <div>
+                <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                    快速跳转年份与月份
+                    切换流水时间视角
                   </div>
-                  <div className="text-[10.5px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    带笔数标记的月份表示有历史账单记录
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTimePickerOpen(false)}
+                    className="p-1.5 rounded-full cursor-pointer"
+                    style={{ background: 'var(--bg-input)', color: 'var(--text-secondary)' }}
+                  >
+                    <X size={16} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setMonthPickerOpen(false)}
-                  className="p-1.5 rounded-full cursor-pointer"
-                  style={{ background: 'var(--bg-input)', color: 'var(--text-secondary)' }}
+
+                <div
+                  className="relative grid grid-cols-2 p-1 rounded-2xl text-xs font-bold"
+                  style={{
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
                 >
-                  <X size={16} />
-                </button>
+                  <div
+                    className="seg-indicator absolute top-1 bottom-1 left-1 rounded-xl pointer-events-none"
+                    style={{
+                      width: 'calc((100% - 8px) / 2)',
+                      transform: `translateX(${timePickerTab === 'month' ? 100 : 0}%)`,
+                      background: 'var(--neon-primary)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticLight();
+                      setTimePickerTab('day');
+                    }}
+                    className="relative z-10 py-1.5 rounded-xl cursor-pointer transition-colors"
+                    style={{
+                      color: timePickerTab === 'day' ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    按某一天查看
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      hapticLight();
+                      setTimePickerTab('month');
+                    }}
+                    className="relative z-10 py-1.5 rounded-xl cursor-pointer transition-colors"
+                    style={{
+                      color: timePickerTab === 'month' ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    按某一月查看
+                  </button>
+                </div>
               </div>
 
-              <div className="p-4 space-y-3.5">
-                {/* 年份切换行 */}
-                {(() => {
-                  const now = new Date();
-                  const curYear = now.getFullYear();
-                  const curMonth = now.getMonth() + 1;
-                  return (
-                    <>
-                      <div
-                        className="px-3 py-2 rounded-2xl flex items-center justify-between"
-                        style={{
-                          background: 'var(--bg-input)',
-                          border: '1px solid var(--border-subtle)',
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            hapticLight();
-                            setPickerYear((y) => Math.max(2015, y - 1));
-                          }}
-                          className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer active:scale-90"
-                          style={{
-                            background: 'var(--bg-card-solid)',
-                            color: 'var(--text-primary)',
-                            border: '1px solid var(--border-subtle)',
-                          }}
-                        >
-                          <ChevronLeft size={16} />
-                        </button>
-                        <span className="text-sm font-extrabold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                          {pickerYear} 年
-                        </span>
-                        <button
-                          type="button"
-                          disabled={pickerYear >= curYear}
-                          onClick={() => {
-                            hapticLight();
-                            setPickerYear((y) => Math.min(curYear, y + 1));
-                          }}
-                          className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-30 active:scale-90"
-                          style={{
-                            background: 'var(--bg-card-solid)',
-                            color: 'var(--text-primary)',
-                            border: '1px solid var(--border-subtle)',
-                          }}
-                        >
-                          <ChevronRight size={16} />
-                        </button>
-                      </div>
-
-                      {/* 12 个月 4x3 快捷网格 */}
-                      <div className="grid grid-cols-4 gap-2">
-                        {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => {
-                          const mk = `${pickerYear}-${String(m).padStart(2, '0')}`;
-                          const isFuture = pickerYear > curYear || (pickerYear === curYear && m > curMonth);
-                          const isSelected = !selectedDayKey && activeMonthKey === mk;
-                          const isThisMonth = pickerYear === curYear && m === curMonth;
-                          const cnt = monthTxCountMap.get(mk) || 0;
-                          return (
+              {/* 面板主体：按日日历 或 按月 12 格网格 */}
+              <div className="p-3.5 overflow-y-auto flex-1 min-h-0">
+                {timePickerTab === 'day' ? (
+                  <HolidayCalendar
+                    year={calendarYear}
+                    month={calendarMonth}
+                    selectedDate={selectedDayKey || todayKey}
+                    transactions={transactions}
+                    aiReviews={aiReviews}
+                    dailyNotes={dailyNotes}
+                    schedules={schedules}
+                    currencySymbol={settings.currencySymbol}
+                    primaryCurrency={primaryCurrency}
+                    dailyBudget={settings.dailyBudget}
+                    compact
+                    onChangeMonth={(y, m) => {
+                      setCalendarYear(y);
+                      setCalendarMonth(m);
+                    }}
+                    onSelectDate={(dateKey) => {
+                      hapticLight();
+                      setSelectedDayKey(dateKey);
+                      setBatchMode(false);
+                      setSelectedTxIds([]);
+                      setTimePickerOpen(false);
+                    }}
+                  />
+                ) : (
+                  <div className="space-y-3.5 py-1">
+                    {(() => {
+                      const now = new Date();
+                      const curYear = now.getFullYear();
+                      const curMonth = now.getMonth() + 1;
+                      return (
+                        <>
+                          <div
+                            className="px-3 py-2 rounded-2xl flex items-center justify-between"
+                            style={{
+                              background: 'var(--bg-input)',
+                              border: '1px solid var(--border-subtle)',
+                            }}
+                          >
                             <button
-                              key={m}
                               type="button"
-                              disabled={isFuture && cnt === 0}
                               onClick={() => {
                                 hapticLight();
-                                jumpToMonthKey(mk);
+                                setPickerYear((y) => Math.max(2015, y - 1));
                               }}
-                              className="py-2.5 px-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all active:scale-95 disabled:opacity-30"
+                              className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer active:scale-90"
                               style={{
-                                background: isSelected
-                                  ? 'var(--neon-primary)'
-                                  : cnt > 0
-                                  ? 'color-mix(in srgb, var(--neon-primary) 10%, var(--bg-input))'
-                                  : 'var(--bg-input)',
-                                color: isSelected
-                                  ? 'var(--on-neon-primary)'
-                                  : 'var(--text-primary)',
-                                border: `1.5px solid ${
-                                  isSelected
-                                    ? 'var(--neon-primary)'
-                                    : isThisMonth
-                                    ? 'var(--border-strong)'
-                                    : 'var(--border-subtle)'
-                                }`,
+                                background: 'var(--bg-card-solid)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border-subtle)',
                               }}
                             >
-                              <span className="text-xs font-bold tabular-nums">{m}月</span>
-                              <span
-                                className="text-[9.5px] tabular-nums font-medium"
-                                style={{
-                                  color: isSelected
-                                    ? 'var(--on-neon-primary)'
-                                    : cnt > 0
-                                    ? 'var(--neon-primary)'
-                                    : 'var(--text-muted)',
-                                  opacity: isSelected ? 0.9 : 1,
-                                }}
-                              >
-                                {cnt > 0 ? `${cnt}笔` : isThisMonth ? '本月' : '—'}
-                              </span>
+                              <ChevronLeft size={16} />
                             </button>
-                          );
-                        })}
-                      </div>
-                    </>
-                  );
-                })()}
+                            <span className="text-sm font-extrabold tabular-nums" style={{ color: 'var(--text-primary)' }}>
+                              {pickerYear} 年
+                            </span>
+                            <button
+                              type="button"
+                              disabled={pickerYear >= curYear}
+                              onClick={() => {
+                                hapticLight();
+                                setPickerYear((y) => Math.min(curYear, y + 1));
+                              }}
+                              className="w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-30 active:scale-90"
+                              style={{
+                                background: 'var(--bg-card-solid)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border-subtle)',
+                              }}
+                            >
+                              <ChevronRight size={16} />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-2">
+                            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => {
+                              const mk = `${pickerYear}-${String(m).padStart(2, '0')}`;
+                              const isFuture = pickerYear > curYear || (pickerYear === curYear && m > curMonth);
+                              const isSelected = !selectedDayKey && activeMonthKey === mk;
+                              const isThisMonth = pickerYear === curYear && m === curMonth;
+                              const cnt = monthTxCountMap.get(mk) || 0;
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  disabled={isFuture && cnt === 0}
+                                  onClick={() => {
+                                    hapticLight();
+                                    jumpToMonthKey(mk);
+                                  }}
+                                  className="py-2.5 px-1 rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all active:scale-95 disabled:opacity-30"
+                                  style={{
+                                    background: isSelected
+                                      ? 'var(--neon-primary)'
+                                      : cnt > 0
+                                      ? 'color-mix(in srgb, var(--neon-primary) 10%, var(--bg-input))'
+                                      : 'var(--bg-input)',
+                                    color: isSelected
+                                      ? 'var(--on-neon-primary)'
+                                      : 'var(--text-primary)',
+                                    border: `1.5px solid ${
+                                      isSelected
+                                        ? 'var(--neon-primary)'
+                                        : isThisMonth
+                                        ? 'var(--border-strong)'
+                                        : 'var(--border-subtle)'
+                                    }`,
+                                  }}
+                                >
+                                  <span className="text-xs font-bold tabular-nums">{m}月</span>
+                                  <span
+                                    className="text-[9.5px] tabular-nums font-medium"
+                                    style={{
+                                      color: isSelected
+                                        ? 'var(--on-neon-primary)'
+                                        : cnt > 0
+                                        ? 'var(--neon-primary)'
+                                        : 'var(--text-muted)',
+                                      opacity: isSelected ? 0.9 : 1,
+                                    }}
+                                  >
+                                    {cnt > 0 ? `${cnt}笔` : isThisMonth ? '本月' : '—'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
 
+              {/* 底部极简双直达按钮 */}
               <div
-                className="px-4 pt-3 pb-2 grid grid-cols-2 gap-2"
+                className="px-4 pt-3 pb-2 grid grid-cols-2 gap-2 shrink-0"
                 style={{ borderTop: '1px solid var(--border-subtle)' }}
               >
                 <button
@@ -1654,7 +1670,9 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                     hapticLight();
                     setSelectedDayKey(null);
                     setMonthOffset(0);
-                    setMonthPickerOpen(false);
+                    setBatchMode(false);
+                    setSelectedTxIds([]);
+                    setTimePickerOpen(false);
                   }}
                   className="py-2.5 rounded-2xl text-xs font-bold cursor-pointer"
                   style={{
@@ -1663,7 +1681,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                     border: '1px solid var(--border-subtle)',
                   }}
                 >
-                  回到本月整月
+                  查看本月整月
                 </button>
                 <button
                   type="button"
@@ -1675,7 +1693,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                   }}
                 >
                   <RotateCcw size={13} />
-                  <span>回到当日</span>
+                  <span>回到今天</span>
                 </button>
               </div>
             </div>

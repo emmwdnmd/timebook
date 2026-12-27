@@ -108,6 +108,7 @@ import { RecurringBillsModal } from './components/RecurringBillsModal';
 import { ExportBillsModal } from './components/ExportBillsModal';
 import { PrivacyAccountModal } from './components/PrivacyAccountModal';
 import { FxLiveStatus } from './components/CurrencyPickerModal';
+import { LaunchSplash } from './components/LaunchSplash';
 import { hapticLight, hapticSuccess } from './services/haptics';
 
 const ONBOARDING_STORAGE_KEY = 'timebook_guide_v2_0';
@@ -117,6 +118,12 @@ type TabId = 'home' | 'stats' | 'review' | 'pet' | 'settings';
 export const App: React.FC = () => {
   const [state, setState] = useState<LedgerState>(() => createInitialState());
   const [hydrated, setHydrated] = useState(false);
+  const [splashVisible, setSplashVisible] = useState(true);
+  const [splashReady, setSplashReady] = useState(false);
+  const [splashProgress, setSplashProgress] = useState(18);
+  const [splashStatusText, setSplashStatusText] = useState('正在唤醒本地离线账本…');
+  const pendingBiometricAfterSplashRef = useRef(false);
+  const pendingOnboardingAfterSplashRef = useRef(false);
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [todayDateKey, setTodayDateKey] = useState<string>(() => formatDateKey(Date.now()));
   // 懒挂载 + Keep-Alive 缓存已访问的主 Tab：切栏位零重建、3D萌宠免重复加载、水滴动画全程零掉帧！
@@ -306,36 +313,148 @@ export const App: React.FC = () => {
         if (isVaultLockRequired(curVault, needBiometric)) {
           setIsLocked(true);
           if (curVault.mode !== 'multi_user' && needBiometric) {
-            window.setTimeout(() => {
-              triggerBiometricUnlock();
-            }, 250);
+            // 等开屏动画丝滑退场后再弹出系统指纹验证，避免开屏被系统窗突然打断
+            pendingBiometricAfterSplashRef.current = true;
           }
         }
       }
     },
-    [runRecurringMaterialization, triggerBiometricUnlock]
+    [runRecurringMaterialization]
   );
 
   useEffect(() => {
     let alive = true;
+    const bootStartedAt = Date.now();
     const initVault = loadPrivacyVault();
     setPrivacyVault(initVault);
     const startProfile = initVault.activeProfileId || DEFAULT_PROFILE_ID;
-    loadAndActivateProfile(startProfile, true).then(() => {
-      if (!alive) return;
-      try {
-        const seen = localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
-        if (!seen) {
-          setOnboardingOpen(true);
+
+    const preloadImage = (url: string) =>
+      new Promise<void>((resolve) => {
+        if (typeof Image === 'undefined') {
+          resolve();
+          return;
         }
+        const img = new Image();
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+        img.src = url;
+      });
+
+    const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<void> =>
+      new Promise((resolve) => {
+        let settled = false;
+        const t = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        }, ms);
+        p.finally(() => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(t);
+            resolve();
+          }
+        });
+      });
+
+    // 兜底硬超时：极端慢机或 WebView 字体阻塞时绝不卡死在开屏
+    const hardTimeout = window.setTimeout(() => {
+      if (!alive) return;
+      setSplashProgress(100);
+      setSplashStatusText('一切就绪，开启今日时光');
+      setSplashReady(true);
+    }, 2800);
+
+    (async () => {
+      try {
+        setSplashProgress(28);
+        setSplashStatusText('正在读取离线账本与日记…');
+        await loadAndActivateProfile(startProfile, true);
+        if (!alive) return;
+
+        try {
+          const seen = localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
+          if (!seen) {
+            pendingOnboardingAfterSplashRef.current = true;
+          }
+        } catch {
+          // ignore storage access issues
+        }
+
+        setSplashProgress(64);
+        setSplashStatusText('正在预热手绘资源与页面状态…');
+
+        // 并发预热：字体就绪 + 核心图标/萌宠头像 + 原生权限状态探测（单步限时，断网零阻塞）
+        const warmupTasks: Promise<unknown>[] = [
+          withTimeout(preloadImage('./icon-512.png'), 900),
+          withTimeout(preloadImage('./pets3d/shiba-icon.png'), 900),
+          withTimeout(
+            typeof document !== 'undefined' && document.fonts?.ready
+              ? document.fonts.ready.then(() => undefined)
+              : Promise.resolve(),
+            900
+          ),
+        ];
+        if (isAndroidNative()) {
+          warmupTasks.push(
+            withTimeout(
+              getNativePermissionStatus().then((st) => {
+                if (alive) setPermStatus(st);
+              }),
+              850
+            )
+          );
+        }
+        await Promise.all(warmupTasks);
+        if (!alive) return;
+
+        setSplashProgress(90);
+        setSplashStatusText('正在完成界面渲染准备…');
+
+        // 等待两帧浏览器绘制确保首屏 DOM 与主题样式已彻底挂载完成，且开屏动画至少优雅呈现 1050ms
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        );
+        const elapsed = Date.now() - bootStartedAt;
+        const minSplashMs = 1050;
+        if (elapsed < minSplashMs) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, minSplashMs - elapsed));
+        }
+        if (!alive) return;
+
+        window.clearTimeout(hardTimeout);
+        setSplashProgress(100);
+        setSplashStatusText('一切就绪，开启今日时光');
+        setSplashReady(true);
       } catch {
-        // ignore storage access issues
+        if (!alive) return;
+        window.clearTimeout(hardTimeout);
+        setSplashProgress(100);
+        setSplashReady(true);
       }
-    });
+    })();
+
     return () => {
       alive = false;
+      window.clearTimeout(hardTimeout);
     };
   }, [loadAndActivateProfile]);
+
+  const handleSplashExited = useCallback(() => {
+    setSplashVisible(false);
+    if (pendingOnboardingAfterSplashRef.current) {
+      pendingOnboardingAfterSplashRef.current = false;
+      setOnboardingOpen(true);
+    }
+    if (pendingBiometricAfterSplashRef.current) {
+      pendingBiometricAfterSplashRef.current = false;
+      window.setTimeout(() => {
+        triggerBiometricUnlock();
+      }, 120);
+    }
+  }, [triggerBiometricUnlock]);
 
   const activeCustomTheme = useMemo(
     () =>
@@ -1953,9 +2072,9 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* 7 页强交互详细功能指南 */}
+      {/* 7 页强交互详细功能指南（开屏退场后呈现） */}
       <OnboardingModal
-        open={onboardingOpen && !isLocked}
+        open={onboardingOpen && !isLocked && !splashVisible}
         onJumpToFeature={handleGuideJump}
         onFinish={() => {
           setOnboardingOpen(false);
@@ -1966,6 +2085,16 @@ export const App: React.FC = () => {
           }
         }}
       />
+
+      {/* 首次进入品牌流金开屏动画：后台全量加载就绪后再丝滑羽化退场 */}
+      {splashVisible && (
+        <LaunchSplash
+          progress={splashProgress}
+          statusText={splashStatusText}
+          ready={splashReady}
+          onExited={handleSplashExited}
+        />
+      )}
     </div>
   );
 };
