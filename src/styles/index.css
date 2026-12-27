@@ -3,6 +3,8 @@
 :root {
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
   /* 默认对齐暖杏纸白，防止首次启动闪色 */
   --bg-base: #f5ece0;
   --bg-elevated: #fffdf8;
@@ -79,8 +81,8 @@ textarea {
   contain: layout style;
   padding-top: calc(var(--safe-top) + 12px);
   padding-bottom: calc(var(--safe-bottom) + 116px);
-  padding-left: 16px;
-  padding-right: 16px;
+  padding-left: calc(var(--safe-left) + 16px);
+  padding-right: calc(var(--safe-right) + 16px);
 }
 
 .scroll-container::-webkit-scrollbar {
@@ -1017,5 +1019,91 @@ button:not(:disabled):active {
   to {
     transform: translate3d(18px, -14px, 0) scale(1.08);
     opacity: 0.58;
+  }
+}
+
+/* ==================== 多机型全尺寸自适应（小屏手机 / 折叠屏 / 竖横屏平板） ==================== */
+
+/* 手机端默认单列；平板/折叠屏自动升级为优雅双列工作台 */
+.tb-tablet-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.tb-tablet-cards-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+/* 1. 紧凑小屏手机（如 iPhone SE / 360px 窄屏安卓）防挤换行微调 */
+@media (max-width: 375px) {
+  .scroll-container {
+    padding-left: calc(var(--safe-left) + 11px);
+    padding-right: calc(var(--safe-right) + 11px);
+  }
+  .bottom-nav-wrap {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .nav-tab-btn {
+    padding: 6px 0;
+  }
+}
+
+/* 2. 折叠屏展开 / 小尺寸平板（700px ~ 1023px） */
+@media (min-width: 700px) {
+  .app-shell {
+    max-width: 780px;
+    box-shadow: 0 0 60px rgba(15, 23, 42, 0.08);
+    border-left: 1px solid var(--border-subtle);
+    border-right: 1px solid var(--border-subtle);
+  }
+  .scroll-container {
+    padding-left: calc(var(--safe-left) + 24px);
+    padding-right: calc(var(--safe-right) + 24px);
+  }
+  .bottom-nav {
+    max-width: 468px;
+    margin: 0 auto;
+  }
+  /* 平板端弹窗从贴底抽屉平滑升级为居中全圆角精致浮窗 */
+  .sheet-backdrop {
+    align-items: center;
+    padding: 24px;
+  }
+  .sheet-panel {
+    max-width: 540px;
+    max-height: 86vh;
+    border: 1px solid var(--border-strong);
+    border-radius: 28px;
+    padding-bottom: 16px;
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24);
+  }
+  .tb-tablet-split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+  }
+  .tb-tablet-cards-2 {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 14px;
+  }
+}
+
+/* 3. 大尺寸平板横屏 / 桌面宽屏（>= 1024px） */
+@media (min-width: 1024px) {
+  .app-shell {
+    max-width: 1060px;
+  }
+  .scroll-container {
+    padding-left: calc(var(--safe-left) + 32px);
+    padding-right: calc(var(--safe-right) + 32px);
+  }
+  .tb-tablet-split {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    gap: 20px;
   }
 }

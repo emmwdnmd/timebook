@@ -122,6 +122,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   activeBookId: PERSONAL_BOOK_ID,
   dailyBackupEnabled: true,
   dailyBackupHour: 21,
+  language: 'zh-CN',
 };
 
 export const DEFAULT_AI_CONFIG: AiConfig = {

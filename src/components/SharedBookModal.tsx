@@ -61,7 +61,8 @@ interface SharedBookModalProps {
     bookId: string,
     remoteTxs: Transaction[],
     peerNickname?: string,
-    peerDeviceId?: string
+    peerDeviceId?: string,
+    groupSecret?: string
   ) => void;
   onNotify: (msg: string) => void;
 }
@@ -277,17 +278,22 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
       setLanActive(true);
       setLanInfo({ ip: started.localIp, port: started.port });
 
-      // 顺便消费可能刚收到的对方主动推过来的批次
+      // 顺便消费可能刚收到的对方主动推过来的批次（严格校验 groupId + groupSecret，彻底防止跨分组/跨账号串账）
       const incomingBatches = await consumeNativeLanIncomingSync();
       incomingBatches.forEach((b) => {
         try {
           const parsed = JSON.parse(b.payloadJson) as LanSyncExchangePayload;
-          if (parsed.groupId === activeBook.id && Array.isArray(parsed.transactions)) {
+          if (
+            parsed.groupId === activeBook.id &&
+            parsed.groupSecret === activeBook.groupSecret &&
+            Array.isArray(parsed.transactions)
+          ) {
             onMergeSyncedTransactions(
               activeBook.id,
               parsed.transactions,
               parsed.senderNickname,
-              parsed.senderDeviceId
+              parsed.senderDeviceId,
+              parsed.groupSecret
             );
           }
         } catch {
@@ -327,7 +333,8 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
         activeBook.id,
         remote.transactions,
         remote.senderNickname,
-        remote.senderDeviceId
+        remote.senderDeviceId,
+        remote.groupSecret || activeBook.groupSecret
       );
       onNotify(`已与「${remote.senderNickname || host}」双向同步完成！`);
     } catch (err) {

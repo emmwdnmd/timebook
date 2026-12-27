@@ -102,8 +102,15 @@ import {
   scanSmsInRangeNative,
   scheduleReminderNative,
   ShortcutTransactionPayload,
+  stopNativeLanServer,
   syncCaptureConfig,
 } from './services/nativeBridge';
+import {
+  getSavedBootLanguage,
+  I18nProvider,
+  persistBootLanguage,
+  translate,
+} from './i18n';
 import { HomeView } from './components/HomeView';
 import { StatsView } from './components/StatsView';
 import { ReviewSubMode, ReviewView } from './components/ReviewView';
@@ -132,7 +139,9 @@ export const App: React.FC = () => {
   const [splashVisible, setSplashVisible] = useState(true);
   const [splashReady, setSplashReady] = useState(false);
   const [splashProgress, setSplashProgress] = useState(18);
-  const [splashStatusText, setSplashStatusText] = useState('正在唤醒本地离线账本…');
+  const [splashStatusText, setSplashStatusText] = useState(() =>
+    translate(getSavedBootLanguage(), 'splash.boot')
+  );
   const pendingBiometricAfterSplashRef = useRef(false);
   const pendingOnboardingAfterSplashRef = useRef(false);
   const [activeTab, setActiveTab] = useState<TabId>('home');
@@ -409,19 +418,21 @@ export const App: React.FC = () => {
       });
 
     // 兜底硬超时：极端慢机或 WebView 字体阻塞时绝不卡死在开屏
+    const bootLang = getSavedBootLanguage();
     const hardTimeout = window.setTimeout(() => {
       if (!alive) return;
       setSplashProgress(100);
-      setSplashStatusText('一切就绪，开启今日时光');
+      setSplashStatusText(translate(bootLang, 'splash.ready'));
       setSplashReady(true);
     }, 2800);
 
     (async () => {
       try {
         setSplashProgress(28);
-        setSplashStatusText('正在读取离线账本与日记…');
+        setSplashStatusText(translate(bootLang, 'splash.read'));
         await loadAndActivateProfile(startProfile, true);
         if (!alive) return;
+        const resolvedLang = stateRef.current.settings.language || bootLang;
 
         try {
           const seen = localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
@@ -433,7 +444,7 @@ export const App: React.FC = () => {
         }
 
         setSplashProgress(64);
-        setSplashStatusText('正在预热手绘资源与页面状态…');
+        setSplashStatusText(translate(resolvedLang, 'splash.warmup'));
 
         // 并发预热：字体就绪 + 核心图标/萌宠头像 + 原生权限状态探测（单步限时，断网零阻塞）
         const warmupTasks: Promise<unknown>[] = [
@@ -460,7 +471,7 @@ export const App: React.FC = () => {
         if (!alive) return;
 
         setSplashProgress(90);
-        setSplashStatusText('正在完成界面渲染准备…');
+        setSplashStatusText(translate(resolvedLang, 'splash.render'));
 
         // 等待两帧浏览器绘制确保首屏 DOM 与主题样式已彻底挂载完成，且开屏动画至少优雅呈现 1050ms
         await new Promise<void>((resolve) =>
@@ -475,7 +486,7 @@ export const App: React.FC = () => {
 
         window.clearTimeout(hardTimeout);
         setSplashProgress(100);
-        setSplashStatusText('一切就绪，开启今日时光');
+        setSplashStatusText(translate(resolvedLang, 'splash.ready'));
         setSplashReady(true);
       } catch {
         if (!alive) return;
@@ -504,6 +515,14 @@ export const App: React.FC = () => {
       }, 120);
     }
   }, [triggerBiometricUnlock]);
+
+  const activeLanguage = hydrated
+    ? state.settings.language || 'zh-CN'
+    : getSavedBootLanguage();
+
+  useEffect(() => {
+    persistBootLanguage(activeLanguage);
+  }, [activeLanguage]);
 
   const activeCustomTheme = useMemo(
     () =>
@@ -614,15 +633,27 @@ export const App: React.FC = () => {
   const petVitals = useMemo(() => computePetVitals(state.pet), [state.pet]);
   const petNeedsAlert = petVitals.mood === 'weak' || petVitals.mood === 'dead';
 
-  // 合并来自局域网伙伴的账单与成员信息
+  // 合并来自局域网伙伴的账单与成员信息（严苛校验：目标账本必须属于当前隐私空间、必须为共享账本、且 groupSecret 完全一致，彻底杜绝跨账号或伪造包串账！）
   const handleMergeSyncedTransactions = useCallback(
     (
       bookId: string,
       remoteTxs: Transaction[],
       peerNickname?: string,
-      peerDeviceId?: string
+      peerDeviceId?: string,
+      groupSecret?: string
     ) => {
+      if (isLockedRef.current || switchingProfileRef.current) return;
+      if (!bookId || !Array.isArray(remoteTxs) || remoteTxs.length === 0) return;
       setState((prev) => {
+        const targetBook = prev.books.find((b) => b.id === bookId && b.isShared);
+        if (!targetBook) {
+          // 当前隐私空间不存在该共享账本（例如属于另一个家庭账号的账本），直接拒收！
+          return prev;
+        }
+        if (groupSecret !== undefined && targetBook.groupSecret !== groupSecret) {
+          // 密钥不匹配，拒收防伪造/错绑串账！
+          return prev;
+        }
         const { merged, added, updated } = mergeSharedBookTransactions(
           prev.transactions,
           remoteTxs,
@@ -850,17 +881,18 @@ export const App: React.FC = () => {
         const events = await consumePendingNativeEvents();
         ingestRawEvents(events, silentIfEmpty);
 
-        // 同时消费局域网后台收到的增量同步数据
+        // 同时消费局域网后台收到的增量同步数据（透传 groupSecret 供严苛校验，跨空间/伪造包一律拒收）
         const lanBatches = await consumeNativeLanIncomingSync();
         lanBatches.forEach((b) => {
           try {
             const parsed = JSON.parse(b.payloadJson) as LanSyncExchangePayload;
-            if (parsed?.groupId && Array.isArray(parsed.transactions)) {
+            if (parsed?.groupId && parsed?.groupSecret && Array.isArray(parsed.transactions)) {
               handleMergeSyncedTransactions(
                 parsed.groupId,
                 parsed.transactions,
                 parsed.senderNickname,
-                parsed.senderDeviceId
+                parsed.senderDeviceId,
+                parsed.groupSecret
               );
             }
           } catch {
@@ -1552,6 +1584,8 @@ export const App: React.FC = () => {
         saveDebounceTimerRef.current = null;
       }
       try {
+        // 切换隐私空间前强制关闭原生局域网广播/同步服务，防止旧账号在后台继续广播或接收同步包
+        void stopNativeLanServer();
         // 先将旧空间强制同步落盘（IDB + localStorage 镜像），彻底防串号
         await saveLedgerState(stateRef.current, activeProfileIdRef.current, true);
         // 关闭全部打开的业务弹窗并复位 Tab，防止前一个家人的草稿或搜索残留
@@ -1628,6 +1662,7 @@ export const App: React.FC = () => {
   );
 
   const handleLockAndSwitchAccount = useCallback(async () => {
+    void stopNativeLanServer();
     if (saveDebounceTimerRef.current) {
       window.clearTimeout(saveDebounceTimerRef.current);
       saveDebounceTimerRef.current = null;
@@ -1689,6 +1724,8 @@ export const App: React.FC = () => {
     (target: GuideJumpTarget) => {
       if (target === 'auto') {
         openSettingsSection('auto');
+      } else if (target === 'language') {
+        openSettingsSection('language');
       } else if (target === 'theme') {
         openSettingsSection('theme');
       } else if (target === 'privacy') {
@@ -1868,13 +1905,13 @@ export const App: React.FC = () => {
     }>
   >(
     () => [
-      { id: 'home', label: '流水', icon: WalletCards },
-      { id: 'stats', label: '曲线', icon: Activity },
-      { id: 'review', label: '日历', icon: CalendarDays },
-      { id: 'pet', label: '萌宠', icon: Cat, alertDot: petNeedsAlert },
-      { id: 'settings', label: '设置', icon: Settings },
+      { id: 'home', label: translate(activeLanguage, 'nav.home'), icon: WalletCards },
+      { id: 'stats', label: translate(activeLanguage, 'nav.stats'), icon: Activity },
+      { id: 'review', label: translate(activeLanguage, 'nav.review'), icon: CalendarDays },
+      { id: 'pet', label: translate(activeLanguage, 'nav.pet'), icon: Cat, alertDot: petNeedsAlert },
+      { id: 'settings', label: translate(activeLanguage, 'nav.settings'), icon: Settings },
     ],
-    [petNeedsAlert]
+    [petNeedsAlert, activeLanguage]
   );
 
   const handleLoadDemoData = useCallback(() => {
@@ -1962,6 +1999,7 @@ export const App: React.FC = () => {
   }, [state.demoBackupSnapshot]);
 
   return (
+    <I18nProvider lang={activeLanguage}>
     <div className="app-shell">
       <ThemeDecorOverlay
         themeId={activeCustomTheme ? activeCustomTheme.decorStyle : state.settings.themeId}
@@ -1971,8 +2009,14 @@ export const App: React.FC = () => {
           ? createPortal(<div className="toast-banner">{toast}</div>, document.body)
           : <div className="toast-banner">{toast}</div>)}
 
-      {/* 挂 key={activeProfileId}：每次切换家庭成员空间彻底重建所有视图内存态，杜绝任何草稿或搜索残留 */}
-      <main key={activeProfileId} ref={mainScrollRef} className="scroll-container">
+      {/* 挂 key={activeProfileId}：每次切换家庭成员空间彻底重建所有视图内存态，锁屏期间隐藏底层 DOM 防止泄露或穿透 */}
+      <main
+        key={activeProfileId}
+        ref={mainScrollRef}
+        className="scroll-container"
+        aria-hidden={isLocked}
+        style={isLocked ? { visibility: 'hidden', pointerEvents: 'none' } : undefined}
+      >
         {mountedTabs.home && activeBook && (
           <div className={activeTab === 'home' ? 'tab-pane-active' : 'tab-pane-hidden'}>
             <HomeView
@@ -2400,10 +2444,11 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* 7 页强交互详细功能指南（开屏退场后呈现） */}
+      {/* 8 页强交互多语言新手指南（开屏退场后呈现，支持在指南内切换语言试玩） */}
       <OnboardingModal
         open={onboardingOpen && !isLocked && !splashVisible}
         onJumpToFeature={handleGuideJump}
+        onSelectLanguage={(langCode) => handleUpdateSettings({ language: langCode })}
         onFinish={() => {
           setOnboardingOpen(false);
           try {
@@ -2424,6 +2469,7 @@ export const App: React.FC = () => {
         />
       )}
     </div>
+    </I18nProvider>
   );
 };
 

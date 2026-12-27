@@ -15,6 +15,7 @@ import {
   PrivacyVaultConfig,
 } from '../services/privacyVault';
 import { hapticLight } from '../services/haptics';
+import { useI18n } from '../i18n';
 
 interface BiometricLockScreenProps {
   vault: PrivacyVaultConfig;
@@ -35,6 +36,7 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
   onUnlockSinglePassword,
   onUnlockMultiUser,
 }) => {
+  const { t } = useI18n();
   const isMultiUser = vault.mode === 'multi_user' && vault.profiles.length > 0;
   const isPasscode = vault.mode === 'passcode' && Boolean(vault.singlePasswordHash);
 
@@ -140,14 +142,14 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
           </div>
           <div>
             <h2 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {isMultiUser ? '时光记本 · 隐私空间登录' : '时光记本已锁定'}
+              {isMultiUser ? t('lock.multiTitle') : t('lock.singleTitle')}
             </h2>
             <p className="text-[11.5px] mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {isMultiUser
-                ? '输入你的账号名和密码进入专属独立空间（账单与日记与其他人完全隔离）'
+                ? t('lock.multiDesc')
                 : isPasscode
-                ? '请输入自定义密码或使用指纹验证进入'
-                : '请验证本人指纹以访问您的财务数据'}
+                ? t('lock.singleDesc')
+                : t('lock.bioDesc')}
             </p>
           </div>
         </div>
@@ -166,7 +168,7 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
                 <input
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="请输入登录账号名或昵称"
+                  placeholder={t('lock.userPlaceholder')}
                   autoComplete="username"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -244,7 +246,7 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
               }}
             >
               <ShieldCheck size={15} />
-              <span>{submitting ? '正在校验...' : isMultiUser ? '进入我的专属空间' : '验证密码解锁'}</span>
+              <span>{submitting ? '…' : isMultiUser ? t('lock.submitMulti') : t('lock.submitSingle')}</span>
             </button>
           </form>
         )}
@@ -278,13 +280,13 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
             }}
           >
             <Fingerprint size={16} />
-            <span>{verifying ? '正在验证指纹...' : '使用指纹快速解锁'}</span>
+            <span>{verifying ? '…' : t('lock.bioBtn')}</span>
           </button>
         )}
 
         <div className="text-[10px] flex items-center justify-center gap-1 pt-1" style={{ color: 'var(--text-muted)' }}>
           <ShieldCheck size={11} />
-          <span>本地加密盐值校验 · 密码绝不明文保存 · 隐藏他人账号</span>
+          <span>{t('lock.footer')}</span>
         </div>
       </div>
     </div>

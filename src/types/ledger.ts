@@ -312,6 +312,8 @@ export interface MerchantMapping {
   type: TransactionType;
 }
 
+export type AppLanguage = 'zh-CN' | 'zh-TW' | 'en' | 'ja' | 'ko';
+
 export type ThemeId =
   | 'minimal-frost'
   | 'mist-gray'
@@ -381,6 +383,7 @@ export interface AppSettings {
   diaryChapters?: DiaryChapter[]; // 手绘日记本自定义章节目录
   dailyBackupEnabled?: boolean; // 每晚自动滚动备份开关（默认开启：新备份成功后自动清理前一晚旧备份）
   dailyBackupHour?: number; // 每晚自动备份触发小时（20~23，默认 21 点）
+  language?: AppLanguage; // 界面语言（支持 简体中文 / 繁體中文 / English / 日本語 / 한국어）
 }
 
 export interface LedgerBackupData {

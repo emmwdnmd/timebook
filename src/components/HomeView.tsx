@@ -56,6 +56,12 @@ import { SafeDeleteModal } from './SafeDeleteModal';
 import { SmsSyncRangeModal } from './SmsSyncRangeModal';
 import { openSourceSmsNative } from '../services/nativeBridge';
 import { hapticLight } from '../services/haptics';
+import {
+  localizeAccountName,
+  localizeBookName,
+  localizeCategoryName,
+  useI18n,
+} from '../i18n';
 
 interface HomeViewProps {
   isActive?: boolean;
@@ -96,17 +102,17 @@ interface HomeViewProps {
   onOpenExportModal?: () => void;
 }
 
-const SOURCE_LABELS: Record<TransactionSource, { text: string; color: string }> = {
-  notification: { text: '通知记账', color: '#06B6D4' },
-  sms: { text: '短信记账', color: '#3B82F6' },
-  accessibility: { text: '自动记账', color: '#8B5CF6' },
-  overlay_verified: { text: '截屏记账', color: '#0D9488' },
-  csv_import: { text: '账单导入', color: '#F59E0B' },
-  shortcut: { text: '快捷指令', color: '#10B981' },
-  lan_sync: { text: '家庭同步', color: '#6366F1' },
-  recurring: { text: '定期账单', color: '#EA580C' },
-  fx_exchange: { text: '结汇入账', color: '#2563EB' },
-  manual: { text: '手记', color: '#94A3B8' },
+const SOURCE_LABELS: Record<TransactionSource, { text: string; textEn: string; color: string }> = {
+  notification: { text: '通知记账', textEn: 'Notice', color: '#06B6D4' },
+  sms: { text: '短信记账', textEn: 'SMS', color: '#3B82F6' },
+  accessibility: { text: '自动记账', textEn: 'Auto', color: '#8B5CF6' },
+  overlay_verified: { text: '截屏记账', textEn: 'OCR', color: '#0D9488' },
+  csv_import: { text: '账单导入', textEn: 'Import', color: '#F59E0B' },
+  shortcut: { text: '快捷指令', textEn: 'Shortcut', color: '#10B981' },
+  lan_sync: { text: '家庭同步', textEn: 'LAN Sync', color: '#6366F1' },
+  recurring: { text: '定期账单', textEn: 'Recurring', color: '#EA580C' },
+  fx_exchange: { text: '结汇入账', textEn: 'FX Settle', color: '#2563EB' },
+  manual: { text: '手记', textEn: 'Manual', color: '#94A3B8' },
 };
 
 const HomeViewImpl: React.FC<HomeViewProps> = ({
@@ -141,6 +147,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   onTriggerRecurringNow,
   onOpenExportModal,
 }) => {
+  const { lang, t } = useI18n();
   const primaryCurrency: CurrencyCode = settings.primaryCurrency || 'CNY';
   const todayKey = todayDateKey || formatDateKey(Date.now());
   const prevTodayKeyRef = useRef(todayKey);
@@ -459,7 +466,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
             className="text-sm font-bold tracking-tight truncate max-w-[125px]"
             style={{ color: 'var(--text-primary)' }}
           >
-            {activeBook.name}
+            {localizeBookName(activeBook, lang)}
           </span>
           {activeBook.isShared && (
             <span
@@ -489,7 +496,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
               title="同 Wi-Fi 局域网双向同步账单"
             >
               <Wifi size={12} />
-              同步
+              {t('home.sync')}
             </button>
           )}
 
@@ -562,9 +569,9 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
               <CalendarDays size={13} style={{ color: 'var(--neon-primary)' }} />
               <span>
                 {selectedDayKey === todayKey
-                  ? '今天'
+                  ? t('home.today')
                   : selectedDayKey.startsWith(`${new Date().getFullYear()}-`)
-                  ? `${Number(selectedDayKey.slice(5, 7))}月${Number(selectedDayKey.slice(8, 10))}日`
+                  ? `${Number(selectedDayKey.slice(5, 7))}/${Number(selectedDayKey.slice(8, 10))}`
                   : `${selectedDayKey.slice(2, 4)}/${selectedDayKey.slice(5, 7)}/${selectedDayKey.slice(8, 10)}`}
               </span>
               <ChevronDown size={11} style={{ color: 'var(--neon-primary)' }} />
@@ -584,7 +591,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
               title="一键回到今日流水"
             >
               <RotateCcw size={11} />
-              <span>今天</span>
+              <span>{t('home.today')}</span>
             </button>
           )}
         </div>
@@ -617,25 +624,25 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         </div>
       )}
 
-      {/* 2. 紧凑霓虹资产主卡 */}
+      {/* 2. 紧凑霓虹资产主卡（平板端自动和左侧概览/右侧流水协调呈现） */}
       <div className="neon-card-accent p-4 relative overflow-hidden">
         <div key={selectedDayKey || activeMonthKey} className="motion-pop flex items-start justify-between gap-2">
           <div>
             <div className="text-xs flex items-center gap-1.5 flex-wrap" style={{ color: 'var(--text-secondary)' }}>
               <span>
                 {selectedDayKey === todayKey
-                  ? '今日支出'
+                  ? t('home.todayExpense')
                   : selectedDayKey
-                  ? `${selectedDayKey} 支出`
+                  ? `${selectedDayKey}`
                   : monthOffset === 0
-                  ? `${currentMonthDate.getMonth() + 1}月支出`
-                  : `${currentMonthDate.getFullYear()}年${String(currentMonthDate.getMonth() + 1).padStart(2, '0')}月 支出`}
+                  ? t('home.monthExpense')
+                  : `${currentMonthDate.getFullYear()}-${String(currentMonthDate.getMonth() + 1).padStart(2, '0')}`}
               </span>
               <span
                 className="text-[10px] px-1.5 py-0.5 rounded-full tabular-nums"
                 style={{ background: 'var(--bg-input)', color: 'var(--text-muted)' }}
               >
-                {scopedTransactions.length}笔
+                {scopedTransactions.length}{t('home.txUnit')}
               </span>
               {selectedHoliday && (
                 <span
@@ -661,7 +668,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           <div className="text-right space-y-1.5">
             <div>
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {selectedDayKey ? '当日盈亏' : monthOffset === 0 ? '本月结余' : '该月结余'}
+                {selectedDayKey ? t('home.dayNet') : monthOffset === 0 ? t('home.monthNet') : t('home.thatMonthNet')}
               </div>
               <div
                 className="text-base font-bold tabular-nums leading-tight mt-0.5"
@@ -687,7 +694,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
               }}
               title="点击查看总剩余是由哪些月份的账单汇总出来的"
             >
-              <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>总剩余</span>
+              <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>{t('home.totalRemaining')}</span>
               <span>
                 {summary.totalRemaining >= 0 ? '+' : '-'}
                 {settings.currencySymbol}
@@ -701,7 +708,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         <div className="grid grid-cols-2 gap-3 mt-4 pt-3.5" style={{ borderTop: '1px solid var(--border-subtle)' }}>
           <div>
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              {selectedDayKey ? '当日收入' : monthOffset === 0 ? '本月收入' : '该月收入'}
+              {selectedDayKey ? t('home.dayIncome') : monthOffset === 0 ? t('home.monthIncome') : t('home.thatMonthIncome')}
             </div>
             <div
               className="text-base font-semibold tabular-nums mt-0.5"
@@ -714,7 +721,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           <div>
             <div className="flex items-center justify-between text-[11px]">
               <span style={{ color: 'var(--text-muted)' }}>
-                {selectedDayKey ? '日预算' : '月预算'} {settings.currencySymbol}
+                {selectedDayKey ? t('home.dayBudget') : t('home.monthBudget')} {settings.currencySymbol}
                 {summary.budgetTarget.toFixed(2)}
               </span>
               <span
@@ -902,7 +909,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           }}
         >
           <CheckSquare size={13} className="shrink-0" />
-          <span className="truncate">{batchMode ? '退出多选' : '批量删除'}</span>
+          <span className="truncate">{batchMode ? t('home.exitBatch') : t('home.batchDelete')}</span>
         </button>
 
         <button
@@ -920,7 +927,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           }}
         >
           <FileUp size={13} className="shrink-0" />
-          <span className="truncate">导入导出</span>
+          <span className="truncate">{t('home.importExport')}</span>
         </button>
       </div>
 
@@ -978,10 +985,10 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
             {(
               [
-                { id: 'all', label: `全部 ${scopedTransactions.length}` },
-                { id: 'expense', label: '支出' },
-                { id: 'income', label: '收入' },
-                { id: 'auto', label: '自动' },
+                { id: 'all', label: `${t('home.filterAll')} ${scopedTransactions.length}` },
+                { id: 'expense', label: t('home.filterExpense') },
+                { id: 'income', label: t('home.filterIncome') },
+                { id: 'auto', label: t('home.filterAuto') },
               ] as const
             ).map((tab) => (
               <button
@@ -1131,7 +1138,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                 }}
               >
                 <FileUp size={13} />
-                导入/导出
+                {t('home.importExport')}
               </button>
             </div>
 
@@ -1150,7 +1157,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                   }}
                 >
                   <CalendarClock size={12} />
-                  <span>定期账单{recurringCount > 0 ? ` (${recurringCount})` : ''}</span>
+                  <span>{t('home.recurring')}{recurringCount > 0 ? ` (${recurringCount})` : ''}</span>
                 </button>
               )}
 
@@ -1168,7 +1175,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                   }}
                 >
                   <Sparkles size={12} />
-                  <span>详细互动指南</span>
+                  <span>{t('settings.guide')}</span>
                 </button>
               )}
             </div>
@@ -1204,7 +1211,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
       {groupedByDate.length === 0 ? (
         <div key={`empty_${selectedDayKey || activeMonthKey}_${filterType}`} className="motion-panel neon-card p-8 text-center">
           <div className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-            {selectedDayKey ? `${selectedDayKey} 暂无交易记录` : '本月暂无符合条件的交易记录'}
+            {selectedDayKey ? `${selectedDayKey} · ${t('home.emptyDay')}` : t('home.emptyMonth')}
           </div>
           <div className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
             点击右下角「+」手动添加，或点击「同步 / 账单」自动归集
@@ -1240,7 +1247,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                 >
                   <span className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
                     <span>
-                      {dateKey} {isToday ? '· 今天' : ''}
+                      {dateKey} {isToday ? `· ${t('home.today')}` : ''}
                     </span>
                     {dayHoliday && (
                       <span
@@ -1352,7 +1359,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                               className="text-sm font-medium truncate"
                               style={{ color: 'var(--text-primary)' }}
                             >
-                              {tx.merchant || cat?.name || '未命名'}
+                              {tx.merchant || localizeCategoryName(tx.categoryId, cat?.name || '未命名', lang)}
                             </span>
                             {activeBook.isShared && tx.authorName && (
                               <span
@@ -1384,7 +1391,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                                   color: src.color,
                                 }}
                               >
-                                {src.text}
+                                {lang === 'zh-CN' || lang === 'zh-TW' ? src.text : src.textEn}
                               </span>
                             )}
                           </div>
@@ -1392,9 +1399,9 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                             className="text-[11px] truncate mt-0.5 flex items-center gap-1.5"
                             style={{ color: 'var(--text-muted)' }}
                           >
-                            <span>{cat?.name || '未分类'}</span>
+                            <span>{localizeCategoryName(tx.categoryId, cat?.name || '未分类', lang)}</span>
                             <span>·</span>
-                            <span>{acc?.name || '默认账户'}</span>
+                            <span>{localizeAccountName(tx.accountId, acc?.name || '默认账户', lang)}</span>
                             <span>·</span>
                             <span className="tabular-nums">{timeStr}</span>
                             {tx.note && (
@@ -1428,7 +1435,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                               title={tx.smsSender ? `跳转到 ${tx.smsSender} 的原短信` : '跳转到系统原短信'}
                             >
                               <MessageSquareText size={11} />
-                              <span>原短信</span>
+                              <span>{lang === 'zh-CN' || lang === 'zh-TW' ? '原短信' : 'SMS'}</span>
                             </button>
                           )}
 
@@ -1476,7 +1483,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                    切换流水时间视角
+                    {t('home.timePickerTitle')}
                   </div>
                   <button
                     type="button"
@@ -1514,7 +1521,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                       color: timePickerTab === 'day' ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
                     }}
                   >
-                    按某一天查看
+                    {t('home.tabByDay')}
                   </button>
                   <button
                     type="button"
@@ -1527,7 +1534,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                       color: timePickerTab === 'month' ? 'var(--on-neon-primary)' : 'var(--text-secondary)',
                     }}
                   >
-                    按某一月查看
+                    {t('home.tabByMonth')}
                   </button>
                 </div>
               </div>
@@ -1616,7 +1623,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                               </div>
                               {yearTxCount > 0 && (
                                 <div className="text-[10px] tabular-nums font-bold mt-0.5 flex items-center justify-center gap-1.5">
-                                  <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>年度盈余</span>
+                                  <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>{t('home.yearNet')}</span>
                                   <span
                                     style={{
                                       color:
@@ -1770,7 +1777,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                     border: '1px solid var(--border-subtle)',
                   }}
                 >
-                  查看本月整月
+                  {t('home.viewThisMonth')}
                 </button>
                 <button
                   type="button"
@@ -1782,7 +1789,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                   }}
                 >
                   <RotateCcw size={13} />
-                  <span>回到今天</span>
+                  <span>{t('home.backToday')}</span>
                 </button>
               </div>
             </div>

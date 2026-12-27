@@ -4,6 +4,7 @@ import { CurrencyCode, DailyReviewNote, DiaryEntry, SavedAiReview, ScheduleItem,
 import { formatDateKey } from '../services/reviewEngine';
 import { resolveTxCurrency } from '../services/currencyEngine';
 import { getHolidayInfo } from '../data/holidays';
+import { useI18n } from '../i18n';
 
 interface HolidayCalendarProps {
   year: number;
@@ -59,6 +60,7 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
   onSelectDate,
   onChangeMonth,
 }) => {
+  const { weekLabels } = useI18n();
   const [quickPickOpen, setQuickPickOpen] = useState(false);
   const [pickYear, setPickYear] = useState(year);
   const [navDir, setNavDir] = useState<'prev' | 'next' | 'none'>('none');
@@ -401,9 +403,9 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
           </div>
         ) : (
           <div className="space-y-1">
-            {/* 星期表头 */}
+            {/* 星期表头（自动随 5 语种切换） */}
             <div className="grid grid-cols-7 gap-[3px] text-center">
-              {WEEK_LABELS.map((w, idx) => (
+              {(weekLabels || WEEK_LABELS).map((w, idx) => (
                 <div
                   key={w}
                   className="text-[10px] font-semibold py-0.5 leading-none"

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useI18n } from '../i18n';
 
 interface LaunchSplashProps {
   /** 后台真实加载进度（0 ~ 100） */
@@ -24,6 +25,7 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({
   ready,
   onExited,
 }) => {
+  const { t } = useI18n();
   const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
@@ -134,7 +136,7 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({
             className="text-[24px] font-extrabold tracking-[0.22em] pl-[0.22em]"
             style={{ color: 'var(--text-primary)' }}
           >
-            时光记本
+            {t('app.name')}
           </h1>
           <div
             className="mt-1.5 flex items-center gap-2 text-[10.5px] font-semibold tracking-[0.18em] uppercase"
@@ -144,7 +146,7 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({
               className="w-4 h-[1px] rounded-full"
               style={{ background: 'currentColor', opacity: 0.45 }}
             />
-            <span>TimeBook · 离线手账</span>
+            <span>{t('app.subtitle')}</span>
             <span
               className="w-4 h-[1px] rounded-full"
               style={{ background: 'currentColor', opacity: 0.45 }}

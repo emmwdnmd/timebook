@@ -1,13 +1,13 @@
 {
-  "version": "2.5.0",
-  "versionCode": 65,
-  "title": "时光记本 v2.5.0（每晚自动滚动备份 · 删账本/账号联动清备份 · 账号名全面优化）",
+  "version": "3.0.0",
+  "versionCode": 66,
+  "title": "时光记本 v3.0.0（平板折叠屏兼容 · 5 大语种 · 5 重零串账安全加固 · 8 页互动指南）",
   "releaseDate": "2026-12-27",
-  "apkFileName": "TimeBook-v2.5.0-android.apk",
-  "apkSize": 38505486,
-  "sha256": "2d309804abb017f0d877670c6a1b023b8ea1eec9e21c48dc8672b628e0427fcb",
-  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v2.5.0/TimeBook-v2.5.0-android.apk",
-  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v2.5.0",
+  "apkFileName": "TimeBook-v3.0.0-android.apk",
+  "apkSize": 38521798,
+  "sha256": "d3a5d2616c93a836a9b4da9a916143dff5f9aff6eb063a815ee6df1f31d2f449",
+  "githubDownloadUrl": "https://github.com/emmwdnmd/timebook/releases/download/v3.0.0/TimeBook-v3.0.0-android.apk",
+  "releasePageUrl": "https://github.com/emmwdnmd/timebook/releases/tag/v3.0.0",
   "directUrls": [],
   "mirrorPrefixes": [
     {
@@ -28,8 +28,9 @@
     }
   ],
   "highlights": [
-    "新增「每晚自动滚动备份」：每晚到点自动备份当天最新内容并校验落盘，成功后再自动清掉前一晚旧备份，只占 1 份空间不膨胀",
-    "删除账本、清空账本流水或删除家人隐私账号时，弹窗支持勾选「同时清除每日自动备份中对应记录」，且修复删账本残留孤儿流水隐患",
-    "账号名全面优化：支持单字中文账号、自动去除误输 @ 与空格、兼容输账号名或昵称登录、支持修改账号名及退出多账号后一键重开防死锁"
+    "全尺寸机型兼容：支持 Android 分屏与自由缩放，自动适配小屏手机防挤、折叠屏展开与平板双栏工作台（日历/设置双栏 + 居中液态底栏）",
+    "全新纯离线 5 语种系统：内置简体中文 / 繁體中文 / English / 日本語 / 한국어 即时切换，每个家庭隐私账号独立保存各自语言",
+    "多账户 × 局域网 × 账本 5 重零串账加固：局域网双密钥校验、跨账本 ID 碰撞隔离、切账号/锁屏停局域网并隐藏底层 DOM、畸形导入清洗",
+    "新手指南升级为 8 页互动沙盒：新增顶部进度条与第 8 章「滚动备份 · 5 语种 · 平板适配」，指南内即可实时试切语言与直达体验"
   ]
 }

@@ -34,9 +34,11 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sliders,
   Smartphone,
   Sparkles,
+  Tablet,
   Trash2,
   Upload,
   Wallet,
@@ -45,6 +47,7 @@ import {
   Account,
   AiConfig,
   AiProviderId,
+  AppLanguage,
   AppSettings,
   Category,
   CurrencyCode,
@@ -55,6 +58,7 @@ import {
   ThemeId,
 } from '../types/ledger';
 import { THEME_PRESETS } from '../themes/presets';
+import { getLanguageMeta, LANGUAGE_OPTIONS, useI18n } from '../i18n';
 import {
   formatRateNumber,
   getCurrencyMeta,
@@ -98,7 +102,15 @@ import {
   scanLatestScreenshotNow,
 } from '../services/nativeBridge';
 
-export type SettingsSectionKey = 'theme' | 'ai' | 'auto' | 'rules' | 'budget' | 'data' | 'about';
+export type SettingsSectionKey =
+  | 'language'
+  | 'theme'
+  | 'ai'
+  | 'auto'
+  | 'rules'
+  | 'budget'
+  | 'data'
+  | 'about';
 
 interface SettingsViewProps {
   isActive?: boolean;
@@ -201,6 +213,7 @@ function getBrandKeepAliveTip(manufacturer?: string, brand?: string): {
 }
 
 const EMPTY_SECTIONS: Record<SettingsSectionKey, boolean> = {
+  language: false,
   theme: false,
   ai: false,
   auto: false,
@@ -255,6 +268,28 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
   fxLiveStatus = 'live',
   onNotify,
 }) => {
+  const { t, lang } = useI18n();
+  const activeLangMeta = getLanguageMeta(settings.language || lang);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 390
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const deviceFormLabel =
+    viewportWidth >= 1024
+      ? `平板宽屏工作台 (${viewportWidth}px · 双栏自适应)`
+      : viewportWidth >= 700
+      ? `折叠屏 / 小平板宽幅模式 (${viewportWidth}px · 双栏自适应)`
+      : viewportWidth <= 375
+      ? `紧凑小屏手机模式 (${viewportWidth}px · 防拥挤排版)`
+      : `标准手机单栏模式 (${viewportWidth}px)`;
+
   // 全部条目默认收起，手风琴互斥展开，切走再回来自动收起
   const [openSections, setOpenSections] = useState<Record<SettingsSectionKey, boolean>>(EMPTY_SECTIONS);
 
@@ -733,7 +768,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
     <div className="space-y-3">
       <div className="pt-1 flex items-center justify-between">
         <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-          设置
+          {t('settings.title')}
         </h1>
         {onOpenOnboarding && (
           <button
@@ -747,118 +782,218 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
             }}
           >
             <BookOpen size={12} />
-            <span>新手指南</span>
+            <span>{t('settings.guide')}</span>
           </button>
         )}
       </div>
 
-      {/* 0. 我的个人名片与头像卡（随家庭多账号空间独立隔离，点击即可更换头像、改昵称、写签名或快速切换家人空间） */}
-      <UserProfileCard
-        nickname={settings.userNickname}
-        avatar={settings.userAvatar}
-        bio={settings.userBio}
-        txCount={txCount}
-        diaryCount={diaryCount}
-        petDays={petDays}
-        privacyVault={privacyVault}
-        onUpdateProfile={(patch) => {
-          if (onUpdateUserProfile) {
-            onUpdateUserProfile(patch);
-          } else {
-            onUpdateSettings(patch);
-            onNotify('个人资料已保存');
-          }
-        }}
-        onOpenPrivacyModal={onOpenPrivacyModal}
-        onLockAndSwitchAccount={onLockAndSwitchAccount}
-        onNotify={onNotify}
-      />
+      {/* 顶部双核心卡：平板/折叠屏宽幅自动左右并排，手机单栏垂直堆叠 */}
+      <div className="tb-tablet-split">
+        {/* 0. 我的个人名片与头像卡（随家庭多账号空间独立隔离，点击即可更换头像、改昵称、写签名或快速切换家人空间） */}
+        <UserProfileCard
+          nickname={settings.userNickname}
+          avatar={settings.userAvatar}
+          bio={settings.userBio}
+          txCount={txCount}
+          diaryCount={diaryCount}
+          petDays={petDays}
+          privacyVault={privacyVault}
+          onUpdateProfile={(patch) => {
+            if (onUpdateUserProfile) {
+              onUpdateUserProfile(patch);
+            } else {
+              onUpdateSettings(patch);
+              onNotify('个人资料已保存');
+            }
+          }}
+          onOpenPrivacyModal={onOpenPrivacyModal}
+          onLockAndSwitchAccount={onLockAndSwitchAccount}
+          onNotify={onNotify}
+        />
 
-      {/* 1. 指纹与密码安全锁 */}
-      <div className="neon-card p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+        {/* 1. 指纹与密码安全锁 */}
+        <div className="neon-card p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
+                  color: 'var(--neon-primary)',
+                }}
+              >
+                <Fingerprint size={19} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-nowrap">
+                  <span className="text-sm font-bold whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
+                    {t('settings.fingerprint')}
+                  </span>
+                  {settings.biometricLockEnabled && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap shrink-0"
+                      style={{
+                        background: 'color-mix(in srgb, var(--neon-income) 16%, transparent)',
+                        color: 'var(--neon-income)',
+                      }}
+                    >
+                      {t('settings.fpBadge')}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  {t('settings.fingerprintDesc')}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={bioChecking}
+              onClick={handleToggleBiometricLock}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-60"
               style={{
-                background: 'color-mix(in srgb, var(--neon-primary) 14%, transparent)',
-                color: 'var(--neon-primary)',
+                background: settings.biometricLockEnabled
+                  ? 'color-mix(in srgb, var(--neon-expense) 14%, transparent)'
+                  : 'var(--neon-primary)',
+                color: settings.biometricLockEnabled
+                  ? 'var(--neon-expense)'
+                  : 'var(--on-neon-primary)',
               }}
             >
-              <Fingerprint size={19} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 flex-nowrap">
-                <span className="text-sm font-bold whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
-                  硬件指纹解锁
-                </span>
-                {settings.biometricLockEnabled && (
-                  <span
-                    className="px-2 py-0.5 rounded-full text-[10px] font-semibold whitespace-nowrap shrink-0"
-                    style={{
-                      background: 'color-mix(in srgb, var(--neon-income) 16%, transparent)',
-                      color: 'var(--neon-income)',
-                    }}
-                  >
-                    指纹已开
-                  </span>
-                )}
-              </div>
-              <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                进入应用验证指纹，守护个人财务与手绘日记隐私
-              </div>
-            </div>
+              {bioChecking ? '...' : settings.biometricLockEnabled ? t('settings.fpOn') : t('settings.fpOff')}
+            </button>
           </div>
 
-          <button
-            type="button"
-            disabled={bioChecking}
-            onClick={handleToggleBiometricLock}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-60"
-            style={{
-              background: settings.biometricLockEnabled
-                ? 'color-mix(in srgb, var(--neon-expense) 14%, transparent)'
-                : 'var(--neon-primary)',
-              color: settings.biometricLockEnabled
-                ? 'var(--neon-expense)'
-                : 'var(--on-neon-primary)',
-            }}
-          >
-            {bioChecking ? '检测中' : settings.biometricLockEnabled ? '关指纹' : '开指纹'}
-          </button>
-        </div>
+          {settings.biometricLockEnabled && (
+            <label
+              className="flex items-center justify-between gap-2 text-xs pt-2 cursor-pointer"
+              style={{ borderTop: '1px solid var(--border-subtle)' }}
+            >
+              <span className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-secondary)' }}>
+                <Lock size={13} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+                <span className="truncate">切去别的软件再回来时重新验指纹</span>
+              </span>
+              <input
+                type="checkbox"
+                checked={settings.biometricLockOnResume}
+                onChange={(e) => onUpdateSettings({ biometricLockOnResume: e.target.checked })}
+                className="accent-indigo-500 cursor-pointer shrink-0"
+              />
+            </label>
+          )}
 
-        {settings.biometricLockEnabled && (
-          <label
-            className="flex items-center justify-between gap-2 text-xs pt-2 cursor-pointer"
+          {bioStatusText && (
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {bioStatusText}
+            </div>
+          )}
+
+          {/* 零串账安全状态条（直观看见多账户 × 局域网 × 账本物理隔离状态） */}
+          <div
+            className="pt-2 flex items-center gap-1.5 text-[10.5px]"
+            style={{ borderTop: '1px solid var(--border-subtle)', color: 'var(--neon-income)' }}
+          >
+            <ShieldCheck size={13} className="shrink-0" />
+            <span className="truncate">
+              5 重零串账防线已启用：空间分库 + 局域网双密钥校验 + 跨账本 ID 隔离
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* 1.5 语言与多设备显示适配（5 种主流语言纯离线即时切换 + 平板/折叠屏大屏状态） */}
+      <div className="neon-card overflow-hidden">
+        {renderSectionHeader(
+          'language',
+          <Globe size={17} />,
+          t('settings.languageTitle'),
+          `${activeLangMeta.nativeLabel} · ${viewportWidth >= 700 ? '宽屏双栏已启用' : '多机型自适应'}`
+        )}
+        {openSections.language && (
+          <div
+            className="motion-expand px-4 pb-4 pt-3 space-y-3"
             style={{ borderTop: '1px solid var(--border-subtle)' }}
           >
-            <span className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-secondary)' }}>
-              <Lock size={13} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
-              <span className="truncate">切去别的软件再回来时重新验指纹</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.biometricLockOnResume}
-              onChange={(e) => onUpdateSettings({ biometricLockOnResume: e.target.checked })}
-              className="accent-indigo-500 cursor-pointer shrink-0"
-            />
-          </label>
-        )}
+            <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+              {t('settings.languageDesc')}
+            </div>
 
-        {bioStatusText && (
-          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            {bioStatusText}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {LANGUAGE_OPTIONS.map((opt) => {
+                const selected = (settings.language || 'zh-CN') === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({ language: opt.code as AppLanguage });
+                      onNotify(`已切换显示语言：${opt.nativeLabel}`);
+                    }}
+                    className="p-2.5 rounded-xl flex items-center gap-2 text-left cursor-pointer transition-all active:scale-95"
+                    style={{
+                      background: selected
+                        ? 'color-mix(in srgb, var(--neon-primary) 14%, var(--bg-card-solid))'
+                        : 'var(--bg-input)',
+                      border: selected
+                        ? '1.5px solid var(--neon-primary)'
+                        : '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <span
+                      className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0"
+                      style={{
+                        background: selected ? 'var(--neon-primary)' : 'var(--bg-card-solid)',
+                        color: selected ? 'var(--on-neon-primary)' : 'var(--neon-primary)',
+                      }}
+                    >
+                      {opt.badge}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="text-xs font-bold truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {opt.nativeLabel}
+                      </div>
+                      <div className="text-[9.5px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        {opt.englishLabel}
+                      </div>
+                    </div>
+                    {selected && <Check size={14} style={{ color: 'var(--neon-primary)' }} className="shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              className="p-2.5 rounded-xl flex items-center gap-2 text-[11px]"
+              style={{
+                background: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <Tablet size={15} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
+              <div className="min-w-0">
+                <div className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  当前屏幕适配：{deviceFormLabel}
+                </div>
+                <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  已全面兼容小屏手机、全面屏挖孔、折叠屏展开与横竖屏平板，每个隐私账号语言独立保存。
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </div>
 
-      {/* 1. 主题皮肤（暖杏纸白默认 + 柔雾暗光系 + 自定义 5 色预设） */}
+      {/* 2. 主题皮肤（暖杏纸白默认 + 柔雾暗光系 + 自定义 5 色预设） */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'theme',
           <Palette size={17} />,
-          '主题皮肤与自定义风格',
+          t('settings.themeTitle'),
           currentThemeSummary
         )}
         {openSections.theme && (
@@ -1221,7 +1356,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         {renderSectionHeader(
           'ai',
           <Bot size={17} />,
-          'AI 模型与免费钥匙',
+          t('settings.aiTitle'),
           aiConfig.apiKey.trim()
             ? `已连好：${activeAiPreset.name}`
             : '还没填钥匙 · 点此 1 分钟免费领'
@@ -1487,7 +1622,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         {renderSectionHeader(
           'auto',
           <Cpu size={17} />,
-          '自动记账与三指截屏',
+          t('settings.autoTitle'),
           permStatus.isNativeAndroid
             ? `已开 ${activeAutoCount}/3 项 · 截屏 / 通知 / 短信`
             : '截屏识图、通知栏与银行短信自动记账'
@@ -1929,7 +2064,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         {renderSectionHeader(
           'rules',
           <Sparkles size={17} />,
-          '教它认识新短信 / 通知',
+          t('settings.rulesTitle'),
           `已启用 ${enabledRulesCount} 条识别规则`
         )}
         {openSections.rules && (
@@ -2239,7 +2374,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         {renderSectionHeader(
           'budget',
           <Wallet size={17} />,
-          '预算与防重复记账',
+          t('settings.budgetTitle'),
           `月预算 ${settings.currencySymbol}${settings.monthlyBudget} · 日预算 ${settings.currencySymbol}${settings.dailyBudget}`
         )}
         {openSections.budget && (
@@ -2415,7 +2550,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         {renderSectionHeader(
           'data',
           <FolderArchive size={17} />,
-          '每晚自动备份与导入导出',
+          t('settings.dataTitle'),
           settings.dailyBackupEnabled !== false
             ? `每晚 ${settings.dailyBackupHour ?? 21}:00 自动滚动备份 · 多平台导入导出`
             : '自动备份已暂停 · 微信/支付宝导入 · 5 格式导出'
@@ -2778,7 +2913,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
             alt="时光记本"
             className="w-7 h-7 rounded-lg object-cover"
           />,
-          `关于时光记本 · v${APP_VERSION}`,
+          `${t('settings.aboutTitle')} · v${APP_VERSION}`,
           '检查更新 · 联系作者 · 新手指南'
         )}
         {openSections.about && (

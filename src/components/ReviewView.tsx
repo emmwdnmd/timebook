@@ -41,6 +41,7 @@ import { WatercolorDiaryStudio } from './WatercolorDiaryStudio';
 import { openSourceSmsNative } from '../services/nativeBridge';
 import { DatePickerModal } from './DatePickerModal';
 import { hapticLight } from '../services/haptics';
+import { useI18n } from '../i18n';
 
 export type ReviewSubMode = 'overview' | 'ai' | 'diary';
 
@@ -111,6 +112,7 @@ const ReviewViewImpl: React.FC<ReviewViewProps> = ({
   onEditTransaction,
   onNotify,
 }) => {
+  const { t } = useI18n();
   const todayKey = formatDateKey(Date.now());
   const [subMode, setSubMode] = useState<ReviewSubMode>(initialSubMode || 'overview');
   const [selectedDate, setSelectedDate] = useState<string>(todayKey);
@@ -250,11 +252,11 @@ const ReviewViewImpl: React.FC<ReviewViewProps> = ({
           <h1 className="text-lg font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             {subMode === 'overview'
               ? detailOpen
-                ? '当日详盘'
-                : '时光日历'
+                ? t('review.detail')
+                : t('review.calendar')
               : subMode === 'ai'
-              ? 'AI 复盘'
-              : '手绘日记'}
+              ? t('review.ai')
+              : t('review.diary')}
           </h1>
 
           <div
@@ -274,9 +276,9 @@ const ReviewViewImpl: React.FC<ReviewViewProps> = ({
             />
             {(
               [
-                { id: 'overview', label: '日历', icon: CalendarDays },
-                { id: 'diary', label: '日记', icon: BookOpen },
-                { id: 'ai', label: 'AI复盘', icon: Bot },
+                { id: 'overview', label: t('nav.review'), icon: CalendarDays },
+                { id: 'diary', label: t('review.diary'), icon: BookOpen },
+                { id: 'ai', label: t('review.ai'), icon: Bot },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -304,9 +306,9 @@ const ReviewViewImpl: React.FC<ReviewViewProps> = ({
         </div>
       </div>
 
-      {/* ===================== 栏位 1：时光日历（含子视图：当日详盘） ===================== */}
+      {/* ===================== 栏位 1：时光日历（含子视图：当日详盘；平板大屏自动左右双栏） ===================== */}
       {subMode === 'overview' && !detailOpen && (
-        <div key="sub_overview" className="motion-panel space-y-3">
+        <div key="sub_overview" className="motion-panel tb-tablet-split">
           <div className="neon-card-accent p-2.5">
             <HolidayCalendar
               year={calendarYear}

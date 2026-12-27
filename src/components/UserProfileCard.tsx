@@ -18,6 +18,7 @@ import {
   PrivacyVaultConfig,
 } from '../services/privacyVault';
 import { hapticLight, hapticSuccess } from '../services/haptics';
+import { useI18n } from '../i18n';
 
 export interface PresetAvatarOption {
   id: string;
@@ -319,6 +320,7 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
   onLockAndSwitchAccount,
   onNotify,
 }) => {
+  const { t } = useI18n();
   const [editorOpen, setEditorOpen] = useState(false);
   const [draftName, setDraftName] = useState(nickname);
   const [draftAvatar, setDraftAvatar] = useState(avatar || 'preset:shiba');
@@ -436,7 +438,7 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
                 >
                   {isPrimaryAdmin ? <Crown size={9.5} /> : <Lock size={9.5} />}
                   <span>
-                    {isPrimaryAdmin ? '主空间' : '专属空间'} · @{activePrivacyProfile.username}
+                    {isPrimaryAdmin ? t('profile.primarySpace') : t('profile.privateSpace')} · @{activePrivacyProfile.username}
                   </span>
                 </span>
               ) : (
@@ -448,7 +450,7 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
                   }}
                 >
                   <ShieldCheck size={9.5} style={{ color: 'var(--neon-income)' }} />
-                  <span>纯离线本机空间</span>
+                  <span>{t('profile.offlineSpace')}</span>
                 </span>
               )}
             </div>
@@ -524,11 +526,11 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
               <span>
                 {isMultiUser
                   ? isPrimaryAdmin
-                    ? `管理家庭空间 (${privacyVault?.profiles.length || 0}人)`
-                    : '账号安全与密码'
+                    ? `${t('profile.manageFamily')} (${privacyVault?.profiles.length || 0})`
+                    : t('profile.accountSecurity')
                   : privacyVault?.mode === 'passcode'
-                  ? '密码锁已开启 · 管理 / 切家庭空间'
-                  : '开启密码锁 / 家庭多账号'}
+                  ? t('profile.accountSecurity')
+                  : t('profile.enablePrivacy')}
               </span>
             </button>
 
@@ -546,7 +548,7 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
                 }}
               >
                 <LogOut size={12} />
-                <span>{isMultiUser ? '切换家人' : '立即锁屏'}</span>
+                <span>{isMultiUser ? t('profile.switchFamily') : t('profile.lockNow')}</span>
               </button>
             )}
           </div>
@@ -577,7 +579,7 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
                 <div className="flex items-center gap-2">
                   <Sparkles size={16} style={{ color: 'var(--neon-primary)' }} />
                   <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                    编辑个人名片与头像
+                    {t('profile.editTitle')}
                   </span>
                 </div>
                 <button
@@ -719,7 +721,7 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
                   className="px-4 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer"
                   style={{ background: 'var(--bg-input)', color: 'var(--text-secondary)' }}
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -730,7 +732,7 @@ export const UserProfileCard: React.FC<UserProfileCardProps> = ({
                     color: 'var(--on-neon-primary)',
                   }}
                 >
-                  保存资料
+                  {t('profile.save')}
                 </button>
               </div>
             </div>

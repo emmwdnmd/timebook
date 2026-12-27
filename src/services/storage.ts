@@ -775,8 +775,21 @@ export function parseBackupPayload(jsonText: string): LedgerState {
   if (!parsed || !Array.isArray(parsed.transactions)) {
     throw new Error('备份文件格式无效，缺少 transactions 字段');
   }
+  // 导入安全清洗：严格要求 amount 为有限非负数值（防止 JSON null/NaN/Infinity 畸形记录污染本地账本）
+  const cleanTransactions = parsed.transactions.filter(
+    (t) =>
+      t &&
+      typeof t.id === 'string' &&
+      t.id.length > 0 &&
+      (t.type === 'expense' || t.type === 'income') &&
+      typeof t.amount === 'number' &&
+      Number.isFinite(t.amount) &&
+      t.amount >= 0 &&
+      t.amount <= 1e12
+  );
   return mergeWithDefaults({
     ...parsed,
+    transactions: cleanTransactions,
     schemaVersion: CURRENT_SCHEMA_VERSION,
   });
 }

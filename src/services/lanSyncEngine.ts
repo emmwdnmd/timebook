@@ -120,9 +120,43 @@ export function createJoinedBookFromInvite(
 }
 
 /**
- * 双向 CRDT / LWW 增量合并多人分组账单：
- * - 同 id 保留 updatedAt 较新的版本（支持同步软删除）
- * - 新 id 直接合并入库并标记来源/记账人
+ * 清洗并验证远端局域网或外部同步来的交易记录（防畸形 NaN / Infinity / 负数 / 超长字符串污染本地账本）
+ */
+export function sanitizeSyncedTransaction(
+  raw: Partial<Transaction> | null | undefined,
+  bookId: string
+): Transaction | null {
+  if (!raw || typeof raw.id !== 'string' || !raw.id.trim()) return null;
+  if (typeof raw.amount !== 'number' || !Number.isFinite(raw.amount) || raw.amount < 0 || raw.amount > 1e12) {
+    return null;
+  }
+  const amount = raw.amount;
+  const type = raw.type === 'income' ? 'income' : raw.type === 'expense' ? 'expense' : null;
+  if (!type) return null;
+  const ts = Number(raw.timestamp);
+  const safeTs = Number.isFinite(ts) && ts > 946684800000 && ts < 4102444800000 ? ts : Date.now();
+  return {
+    ...raw,
+    id: raw.id.trim().slice(0, 80),
+    bookId,
+    type,
+    amount: Math.round(amount * 100) / 100,
+    categoryId: typeof raw.categoryId === 'string' && raw.categoryId ? raw.categoryId.slice(0, 60) : (type === 'expense' ? 'exp_other' : 'inc_other'),
+    accountId: typeof raw.accountId === 'string' && raw.accountId ? raw.accountId.slice(0, 60) : 'acc_wechat',
+    merchant: typeof raw.merchant === 'string' ? raw.merchant.slice(0, 80) : '同步记录',
+    note: typeof raw.note === 'string' ? raw.note.slice(0, 240) : '',
+    timestamp: safeTs,
+    source: raw.source || 'manual',
+    createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : safeTs,
+    updatedAt: Number.isFinite(Number(raw.updatedAt)) ? Number(raw.updatedAt) : safeTs,
+  } as Transaction;
+}
+
+/**
+ * 双向 CRDT / LWW 增量合并多人分组账单（金融级防串账）：
+ * - 严禁跨账本 ID 碰撞覆盖：若本地已有同 id 记录属于个人账本或其它账本，绝不覆盖，隔离重命名防串账！
+ * - 自动过滤畸形金额/非法字段；
+ * - 同账本同 id 保留 updatedAt 较新的版本（支持同步软删除）。
  */
 export function mergeSharedBookTransactions(
   localAll: Transaction[],
@@ -140,15 +174,19 @@ export function mergeSharedBookTransactions(
   let updated = 0;
 
   for (const rtx of remoteGroupTxs) {
-    if (!rtx || !rtx.id || typeof rtx.amount !== 'number') continue;
-    const normalized: Transaction = {
-      ...rtx,
-      bookId,
-    };
+    const normalized = sanitizeSyncedTransaction(rtx, bookId);
+    if (!normalized) continue;
     const existing = map.get(normalized.id);
     if (!existing) {
       map.set(normalized.id, normalized);
       if (!normalized.deleted) added++;
+    } else if ((existing.bookId || 'book_personal') !== bookId) {
+      // 安全防线：绝对禁止多人同步包篡改属于个人账本或其他账本的记录！
+      const isolatedId = `lan_${bookId}_${normalized.id}`.slice(0, 96);
+      if (!map.has(isolatedId)) {
+        map.set(isolatedId, { ...normalized, id: isolatedId });
+        if (!normalized.deleted) added++;
+      }
     } else if ((normalized.updatedAt || 0) > (existing.updatedAt || 0)) {
       map.set(normalized.id, normalized);
       updated++;
@@ -236,6 +274,10 @@ export async function exchangeSyncViaLanHost(params: {
   const incoming = JSON.parse(body) as LanSyncExchangePayload;
   if (!incoming || !Array.isArray(incoming.transactions)) {
     throw new Error('对方返回的同步数据格式无效');
+  }
+  // 强安全校验：验证远端回包的分组 ID 与共享密钥完全匹配，防同 Wi-Fi 陌生设备伪造或跨组串账！
+  if (incoming.groupId !== book.id || incoming.groupSecret !== book.groupSecret) {
+    throw new Error('分组密钥校验未通过，已拦截异常局域网数据包以防串账');
   }
   return incoming;
 }

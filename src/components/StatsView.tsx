@@ -36,6 +36,7 @@ import { CategoryDonut, DonutSlice } from './CategoryDonut';
 import { IconBadge } from './IconBadge';
 import { DatePickerModal } from './DatePickerModal';
 import { hapticLight } from '../services/haptics';
+import { useI18n } from '../i18n';
 
 interface StatsViewProps {
   isActive?: boolean;
@@ -76,6 +77,7 @@ const StatsViewImpl: React.FC<StatsViewProps> = ({
   settings,
   onEditTransaction,
 }) => {
+  const { t } = useI18n();
   const todayKey = formatDateKey(Date.now());
   const defaultCustomStart = useMemo(() => {
     const d = new Date();
@@ -305,9 +307,14 @@ const StatsViewImpl: React.FC<StatsViewProps> = ({
     <div className="space-y-3.5 motion-panel">
       {/* 顶栏 */}
       <div className="flex items-center justify-between pt-1 gap-2">
-        <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-          消费曲线
-        </h1>
+        <div className="min-w-0">
+          <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            {t('stats.title')}
+          </h1>
+          <p className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+            {t('stats.subtitle')}
+          </p>
+        </div>
 
         {insights.savingsRate !== null && (
           <div
