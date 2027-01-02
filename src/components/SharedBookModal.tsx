@@ -39,7 +39,7 @@ import {
 import {
   consumeNativeLanIncomingSync,
   discoverNativeLanPeers,
-  isAndroidNative,
+  isNativeMobile,
   startNativeLanServer,
   stopNativeLanServer,
 } from '../services/nativeBridge';
@@ -214,8 +214,8 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
   // 主管理员开启局域网 6 位配对码邀请
   const handleStartLanInvite = async () => {
     if (!activeBook || activeBook.role !== 'admin') return;
-    if (!isAndroidNative()) {
-      onNotify('局域网实时发现需在安卓真机运行；浏览器预览可用“复制加密邀请函”体验');
+    if (!isNativeMobile()) {
+      onNotify('局域网实时发现需在 iPhone 或安卓真机运行；浏览器预览可用“复制加密邀请函”体验');
       return;
     }
     const pin = String(Math.floor(100000 + Math.random() * 900000));
@@ -252,8 +252,8 @@ export const SharedBookModal: React.FC<SharedBookModalProps> = ({
       onNotify('请先切换到多人分组账本再进行局域网同步');
       return;
     }
-    if (!isAndroidNative()) {
-      onNotify('局域网一键互相同步需在两台安卓真机同 Wi-Fi 下运行');
+    if (!isNativeMobile()) {
+      onNotify('局域网一键互相同步需在两台 iPhone/安卓真机同 Wi-Fi 下运行');
       return;
     }
     setDiscovering(true);

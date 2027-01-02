@@ -79,6 +79,7 @@ interface HomeViewProps {
   syncing: boolean;
   onScanSmsRange: (startDateKey: string, endDateKey: string) => void;
   onSyncPendingEvents: () => void;
+  onScanLatestScreenshotIOS?: () => void;
   onImportCsvFile: (file: File) => void;
   onEditTransaction: (tx: Transaction) => void;
   onBatchDeleteTransactions?: (ids: string[]) => void;
@@ -131,6 +132,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
   syncing,
   onScanSmsRange,
   onSyncPendingEvents,
+  onScanLatestScreenshotIOS,
   onImportCsvFile,
   onEditTransaction,
   onBatchDeleteTransactions,
@@ -1109,16 +1111,24 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
                     color: 'var(--neon-primary)',
                   }}
                 >
-                  {permStatus.isNativeAndroid ? <ShieldCheck size={16} /> : <Sparkles size={16} />}
+                  {permStatus.isNativeAndroid || permStatus.isNativeIOS ? (
+                    <ShieldCheck size={16} />
+                  ) : (
+                    <Sparkles size={16} />
+                  )}
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                     {permStatus.isNativeAndroid
                       ? `自动记账 · 已开 ${activeAutoCount}/3 项`
+                      : permStatus.isNativeIOS
+                      ? `iPhone 离线识图 · ${permStatus.mediaImagesPermissionGranted ? '相册已开' : '去配置'}`
                       : '自动记账设置'}
                   </div>
                   <div className="text-[10.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-                    管理截屏、短信与通知自动记账
+                    {permStatus.isNativeIOS
+                      ? 'Apple Vision 截屏识账与敲击背面快捷指令'
+                      : '管理截屏、短信与通知自动记账'}
                   </div>
                 </div>
               </button>
@@ -1797,11 +1807,12 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
           document.body
         )}
 
-      {/* 流水页按日期区间同步短信弹窗（先选从哪天到哪天，再刷入，告别古早旧短信混入！） */}
+      {/* 流水页按日期区间同步短信弹窗（iOS 端自动切为 Apple Vision 离线截屏识账面板） */}
       <SmsSyncRangeModal
         open={smsSyncModalOpen}
         todayDateKey={todayKey}
         isNativeAndroid={permStatus.isNativeAndroid}
+        isNativeIOS={permStatus.isNativeIOS}
         syncing={syncing}
         transactions={transactions}
         aiReviews={aiReviews}
@@ -1813,6 +1824,7 @@ const HomeViewImpl: React.FC<HomeViewProps> = ({
         onClose={() => setSmsSyncModalOpen(false)}
         onSyncSmsRange={onScanSmsRange}
         onSyncPendingOnly={onSyncPendingEvents}
+        onScanLatestScreenshotIOS={onScanLatestScreenshotIOS}
       />
 
       {/* 总剩余全历史构成明细弹窗：一眼看清每一分钱来自哪个月，点任意月份直达排查/删除旧账单！ */}

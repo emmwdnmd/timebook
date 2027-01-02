@@ -88,6 +88,8 @@ interface AutoLedgerPluginInterface {
     jobName: string;
     paperSize?: string;
   }): Promise<{ started: boolean }>;
+  // iPhone Taptic Engine 线性马达微震动反馈
+  hapticImpact(options: { style: 'light' | 'medium' | 'success' }): Promise<void>;
   // 三指截屏自动识账 + 顶部审核弹窗配置 + 用户常用分类目录同步
   setCaptureConfig(options: {
     floatingEnabled: boolean;
@@ -163,6 +165,11 @@ export interface ShortcutTransactionPayload {
   timestamp: number;
 }
 
+export type ShortcutActionPayload =
+  | { kind: 'add'; payload: ShortcutTransactionPayload }
+  | { kind: 'scan_latest' }
+  | { kind: 'ocr_text'; text: string; sourceLabel?: string };
+
 export function isAndroidNative(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
@@ -171,11 +178,20 @@ export function isIOSNative(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios';
 }
 
+export function isNativeMobile(): boolean {
+  return isAndroidNative() || isIOSNative();
+}
+
+export function triggerNativeHaptic(style: 'light' | 'medium' | 'success'): void {
+  if (!isIOSNative()) return;
+  AutoLedger.hapticImpact({ style }).catch(() => {});
+}
+
 export async function getNativePermissionStatus(): Promise<NativePermissionStatus> {
-  if (!isAndroidNative()) {
+  if (!isNativeMobile()) {
     return {
       isNativeAndroid: false,
-      isNativeIOS: isIOSNative(),
+      isNativeIOS: false,
       notificationListenerEnabled: false,
       smsPermissionGranted: false,
       mediaImagesPermissionGranted: false,
@@ -185,22 +201,24 @@ export async function getNativePermissionStatus(): Promise<NativePermissionStatu
     };
   }
 
+  const nativeAndroid = isAndroidNative();
+  const nativeIOS = isIOSNative();
   try {
     const res = await AutoLedger.getPermissionStatus();
     return {
-      isNativeAndroid: true,
-      isNativeIOS: false,
+      isNativeAndroid: nativeAndroid,
+      isNativeIOS: nativeIOS,
       ...res,
     };
   } catch {
     return {
-      isNativeAndroid: true,
-      isNativeIOS: false,
+      isNativeAndroid: nativeAndroid,
+      isNativeIOS: nativeIOS,
       notificationListenerEnabled: false,
       smsPermissionGranted: false,
       mediaImagesPermissionGranted: false,
       mediaImagesPartialOnly: false,
-      ignoringBatteryOptimizations: false,
+      ignoringBatteryOptimizations: nativeIOS,
       overlayPermissionGranted: false,
     };
   }
@@ -217,7 +235,7 @@ export async function requestSmsPermission(): Promise<boolean> {
 }
 
 export async function requestMediaImagesPermission(): Promise<boolean> {
-  if (!isAndroidNative()) return false;
+  if (!isNativeMobile()) return false;
   const res = await AutoLedger.requestMediaImagesPermission();
   return Boolean(res?.granted);
 }
@@ -227,7 +245,7 @@ export async function openOverlaySettings(): Promise<void> {
 }
 
 export async function openAppDetailsSettings(): Promise<void> {
-  if (isAndroidNative()) await AutoLedger.openAppDetailsSettings();
+  if (isNativeMobile()) await AutoLedger.openAppDetailsSettings();
 }
 
 export async function requestIgnoreBatteryOptimizations(): Promise<void> {
@@ -280,7 +298,7 @@ export async function openSourceSmsNative(options: {
   rawText?: string;
   timestamp?: number;
 }): Promise<{ opened: boolean; sender?: string }> {
-  if (isAndroidNative()) {
+  if (isNativeMobile()) {
     try {
       return await AutoLedger.openSmsMessage(options);
     } catch {
@@ -295,7 +313,7 @@ export async function openSourceSmsNative(options: {
 }
 
 export async function consumePendingNativeEvents(): Promise<RawCapturedEvent[]> {
-  if (!isAndroidNative()) return [];
+  if (!isNativeMobile()) return [];
   try {
     const res = await AutoLedger.consumePendingEvents();
     return Array.isArray(res?.events) ? res.events : [];
@@ -308,40 +326,47 @@ export async function checkBiometricSupport(): Promise<{
   available: boolean;
   statusText: string;
 }> {
-  if (!isAndroidNative()) {
+  if (!isNativeMobile()) {
     return {
       available: false,
-      statusText: isIOSNative()
-        ? '请在 iOS 原生工程中配置 Face ID / Touch ID'
-        : '当前为浏览器预览环境，安装至安卓手机后可使用硬件指纹识别',
+      statusText: '当前为浏览器预览环境，安装至 iPhone 或安卓手机后可使用面容 ID / 指纹识别',
     };
   }
   try {
     return await AutoLedger.checkBiometricAvailable();
   } catch {
-    return { available: false, statusText: '无法检测设备指纹硬件' };
+    return {
+      available: false,
+      statusText: isIOSNative() ? '无法检测面容 ID / 触控 ID 硬件' : '无法检测设备指纹硬件',
+    };
   }
 }
 
 export async function authenticateWithBiometric(
   title = '验证本人身份',
-  subtitle = '请验证指纹以进入时光记本'
+  subtitle?: string
 ): Promise<{ authenticated: boolean; error?: string }> {
-  if (!isAndroidNative()) {
-    return { authenticated: false, error: '当前非安卓原生真机环境，无法调起指纹硬件' };
+  const defaultSub = isIOSNative()
+    ? '请验证面容 ID 或触控 ID 以进入时光记本'
+    : '请验证指纹以进入时光记本';
+  if (!isNativeMobile()) {
+    return { authenticated: false, error: '当前非原生手机环境，无法调起生物识别硬件' };
   }
   try {
-    return await AutoLedger.authenticateBiometric({ title, subtitle });
+    return await AutoLedger.authenticateBiometric({
+      title,
+      subtitle: subtitle || defaultSub,
+    });
   } catch (err) {
     return {
       authenticated: false,
-      error: err instanceof Error ? err.message : '指纹验证取消或失败',
+      error: err instanceof Error ? err.message : '生物识别验证取消或失败',
     };
   }
 }
 
 /**
- * 统一跨平台 POST JSON：Android 原生走 HttpURLConnection（无 CORS 限制），浏览器走 fetch
+ * 统一跨平台 POST JSON：Android/iOS 原生走系统网络层（彻底绕过 WebView CORS），浏览器走 fetch
  */
 export async function nativeHttpPostJson(
   url: string,
@@ -350,7 +375,7 @@ export async function nativeHttpPostJson(
   timeoutMs = 45_000
 ): Promise<{ status: number; body: string }> {
   const bodyStr = JSON.stringify(payload);
-  if (isAndroidNative()) {
+  if (isNativeMobile()) {
     return AutoLedger.httpPostJson({
       url,
       headers,
@@ -379,7 +404,7 @@ export async function syncCaptureConfig(options: {
   expenseCategoriesJson?: string;
   incomeCategoriesJson?: string;
 }): Promise<void> {
-  if (!isAndroidNative()) return;
+  if (!isNativeMobile()) return;
   try {
     await AutoLedger.setCaptureConfig(options);
   } catch {
@@ -388,7 +413,7 @@ export async function syncCaptureConfig(options: {
 }
 
 export async function scanLatestScreenshotNow(): Promise<void> {
-  if (!isAndroidNative()) return;
+  if (!isNativeMobile()) return;
   await AutoLedger.scanLatestScreenshotNow();
 }
 
@@ -403,7 +428,7 @@ export interface CaptureDiagnosticsInfo {
 }
 
 export async function getCaptureDiagnosticsNative(): Promise<CaptureDiagnosticsInfo | null> {
-  if (!isAndroidNative()) return null;
+  if (!isNativeMobile()) return null;
   try {
     return await AutoLedger.getCaptureDiagnostics();
   } catch {
@@ -412,7 +437,7 @@ export async function getCaptureDiagnosticsNative(): Promise<CaptureDiagnosticsI
 }
 
 export function bindNativeEventEnqueuedListener(onEnqueued: () => void): () => void {
-  if (!isAndroidNative()) return () => {};
+  if (!isNativeMobile()) return () => {};
   let removed = false;
   let handle: { remove: () => Promise<void> } | null = null;
   AutoLedger.addListener('nativeEventEnqueued', () => {
@@ -456,7 +481,7 @@ export function computeScheduleTriggerAtMs(
 }
 
 export async function requestPostNotificationPermissionNative(): Promise<boolean> {
-  if (!isAndroidNative()) return true;
+  if (!isNativeMobile()) return true;
   try {
     const res = await AutoLedger.requestPostNotificationPermission();
     return Boolean(res?.granted);
@@ -473,7 +498,7 @@ export async function scheduleReminderNative(options: {
   isAlarm: boolean;
 }): Promise<boolean> {
   if (options.triggerAtMs <= Date.now() + 1000) return false;
-  if (!isAndroidNative()) return true;
+  if (!isNativeMobile()) return true;
   try {
     const res = await AutoLedger.scheduleReminder(options);
     return Boolean(res?.scheduled);
@@ -483,7 +508,7 @@ export async function scheduleReminderNative(options: {
 }
 
 export async function cancelReminderNative(id: string): Promise<void> {
-  if (!isAndroidNative()) return;
+  if (!isNativeMobile()) return;
   try {
     await AutoLedger.cancelReminder({ id });
   } catch {
@@ -500,14 +525,14 @@ export async function startNativeLanServer(options: {
   invitePayloadJson?: string;
   syncPayloadJson?: string;
 }): Promise<{ port: number; localIp: string }> {
-  if (!isAndroidNative()) {
-    throw new Error('局域网实时发现与互相同步需要在安卓真机上运行');
+  if (!isNativeMobile()) {
+    throw new Error('局域网实时发现与互相同步需要在 iPhone 或安卓手机真机上运行');
   }
   return AutoLedger.startLanServer(options);
 }
 
 export async function stopNativeLanServer(): Promise<void> {
-  if (!isAndroidNative()) return;
+  if (!isNativeMobile()) return;
   try {
     await AutoLedger.stopLanServer();
   } catch {
@@ -516,7 +541,7 @@ export async function stopNativeLanServer(): Promise<void> {
 }
 
 export async function discoverNativeLanPeers(timeoutMs = 3500): Promise<LanPeerDevice[]> {
-  if (!isAndroidNative()) return [];
+  if (!isNativeMobile()) return [];
   const res = await AutoLedger.discoverLanPeers({ timeoutMs });
   return Array.isArray(res?.peers) ? res.peers : [];
 }
@@ -524,7 +549,7 @@ export async function discoverNativeLanPeers(timeoutMs = 3500): Promise<LanPeerD
 export async function consumeNativeLanIncomingSync(): Promise<
   Array<{ groupId: string; payloadJson: string }>
 > {
-  if (!isAndroidNative()) return [];
+  if (!isNativeMobile()) return [];
   try {
     const res = await AutoLedger.consumeLanIncomingSync();
     return Array.isArray(res?.batches) ? res.batches : [];
@@ -535,7 +560,7 @@ export async function consumeNativeLanIncomingSync(): Promise<
 
 export async function openExternalUrlNative(url: string): Promise<boolean> {
   if (!url) return false;
-  if (isAndroidNative()) {
+  if (isNativeMobile()) {
     try {
       const res = await AutoLedger.openExternalUrl({ url });
       return Boolean(res?.opened);
@@ -630,7 +655,7 @@ export async function nativeHttpGetText(
   url: string,
   timeoutMs = 15_000
 ): Promise<{ status: number; body: string }> {
-  if (isAndroidNative()) {
+  if (isNativeMobile()) {
     return AutoLedger.httpGetText({ url, timeoutMs });
   }
   const res = await fetch(url, {
@@ -645,10 +670,10 @@ export async function saveImageToGalleryNative(
   base64Data: string,
   fileName: string
 ): Promise<{ saved: boolean; path?: string }> {
-  if (isAndroidNative()) {
+  if (isNativeMobile()) {
     return AutoLedger.saveImageToGallery({ base64Data, fileName });
   }
-  // 浏览器/iOS PWA 兜底触发下载
+  // 浏览器预览兜底触发下载
   const a = document.createElement('a');
   a.href = base64Data;
   a.download = fileName;
@@ -673,7 +698,7 @@ export async function saveDocumentFileNative(
   content: string,
   mimeType = 'text/csv;charset=utf-8'
 ): Promise<{ saved: boolean; path?: string }> {
-  if (isAndroidNative()) {
+  if (isNativeMobile()) {
     return AutoLedger.saveDocumentToDownloads({
       fileName,
       contentBase64: utf8ToBase64(content),
@@ -697,7 +722,7 @@ export async function printDiaryImagesNative(
   jobName = '时光记本·手绘日记',
   paperSize: 'A4' | 'B5' | 'A5' | 'A6' = 'A4'
 ): Promise<boolean> {
-  if (isAndroidNative()) {
+  if (isNativeMobile()) {
     const res = await AutoLedger.printDiaryImages({ imagesBase64, jobName, paperSize });
     return Boolean(res?.started);
   }
@@ -733,18 +758,65 @@ export function parseDeepLinkUrl(urlStr: string): ShortcutTransactionPayload | n
   }
 }
 
+/**
+ * 解析全部 neonledger:// 快捷指令深链（兼容 iOS 敲击背面两下截屏识账 + OCR 传文本 + 直接传参入账）：
+ * - neonledger://scan-latest  -> 立即触发本机 Apple Vision 离线识别最新截屏
+ * - neonledger://ocr?text=... -> 直接用离线解析引擎分析快捷指令提取的账单文字并入账
+ * - neonledger://add?amount=...&merchant=... -> 直接记账
+ */
+export function parseDeepLinkAction(urlStr: string): ShortcutActionPayload | null {
+  try {
+    const url = new URL(urlStr);
+    const hostAction = (url.hostname || '').toLowerCase();
+    const pathAction = (url.pathname || '').replace(/^\/+/, '').toLowerCase();
+    const actionKey = hostAction || pathAction;
+
+    if (url.protocol === 'neonledger:') {
+      if (actionKey === 'scan-latest' || actionKey === 'scan' || actionKey === 'screenshot') {
+        return { kind: 'scan_latest' };
+      }
+      if (actionKey === 'ocr') {
+        const text = (url.searchParams.get('text') || '').trim();
+        if (text) {
+          return {
+            kind: 'ocr_text',
+            text,
+            sourceLabel: (url.searchParams.get('source') || 'iOS快捷指令OCR').trim(),
+          };
+        }
+      }
+    }
+
+    const addPayload = parseDeepLinkUrl(urlStr);
+    if (addPayload) {
+      return { kind: 'add', payload: addPayload };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function bindNativeLifecycleListeners(handlers: {
   onResume: () => void;
   onShortcutPayload: (payload: ShortcutTransactionPayload) => void;
+  onShortcutAction?: (action: ShortcutActionPayload) => void;
 }): () => void {
   const cleanups: Array<() => void> = [];
 
-  if (typeof window !== 'undefined' && window.location.search.includes('amount=')) {
-    const payload = parseDeepLinkUrl(window.location.href);
-    if (payload) {
-      handlers.onShortcutPayload(payload);
-      window.history.replaceState({}, '', window.location.pathname);
+  const dispatchUrl = (url: string) => {
+    const action = parseDeepLinkAction(url);
+    if (!action) return;
+    if (action.kind === 'add') {
+      handlers.onShortcutPayload(action.payload);
+    } else if (handlers.onShortcutAction) {
+      handlers.onShortcutAction(action);
     }
+  };
+
+  if (typeof window !== 'undefined' && window.location.search.includes('amount=')) {
+    dispatchUrl(window.location.href);
+    window.history.replaceState({}, '', window.location.pathname);
   }
 
   const onVis = () => {
@@ -761,8 +833,7 @@ export function bindNativeLifecycleListeners(handlers: {
     }).then((h) => cleanups.push(() => h.remove()));
 
     CapApp.addListener('appUrlOpen', ({ url }) => {
-      const payload = parseDeepLinkUrl(url);
-      if (payload) handlers.onShortcutPayload(payload);
+      dispatchUrl(url);
     }).then((h) => cleanups.push(() => h.remove()));
   }
 

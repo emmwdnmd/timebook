@@ -97,10 +97,14 @@ import {
   consumePendingNativeEvents,
   getNativePermissionStatus,
   isAndroidNative,
+  isIOSNative,
+  isNativeMobile,
   requestPostNotificationPermissionNative,
+  scanLatestScreenshotNow,
   scanRecentSmsNative,
   scanSmsInRangeNative,
   scheduleReminderNative,
+  ShortcutActionPayload,
   ShortcutTransactionPayload,
   stopNativeLanServer,
   syncCaptureConfig,
@@ -256,17 +260,18 @@ export const App: React.FC = () => {
     isAuthenticatingRef.current = true;
     setBioVerifying(true);
     setBioError(null);
+    const bioName = isIOSNative() ? '面容 ID / 触控 ID' : '本人指纹';
     try {
       const res = await authenticateWithBiometric(
         '时光记本身份验证',
-        '请验证本人指纹以查看您的账单'
+        `请验证${bioName}以查看您的账单`
       );
       if (res.authenticated) {
         lastUnlockedAtRef.current = Date.now();
         setIsLocked(false);
         setBioError(null);
       } else {
-        setBioError(res.error || '指纹验证未通过，请重试');
+        setBioError(res.error || `${bioName}验证未通过，请重试`);
       }
     } finally {
       setBioVerifying(false);
@@ -367,11 +372,11 @@ export const App: React.FC = () => {
       if (checkLock) {
         const curVault = loadPrivacyVault();
         setPrivacyVault(curVault);
-        const needBiometric = materialized.settings.biometricLockEnabled && isAndroidNative();
+        const needBiometric = materialized.settings.biometricLockEnabled && isNativeMobile();
         if (isVaultLockRequired(curVault, needBiometric)) {
           setIsLocked(true);
           if (curVault.mode !== 'multi_user' && needBiometric) {
-            // 等开屏动画丝滑退场后再弹出系统指纹验证，避免开屏被系统窗突然打断
+            // 等开屏动画丝滑退场后再弹出系统生物识别验证，避免开屏被系统窗突然打断
             pendingBiometricAfterSplashRef.current = true;
           }
         }
@@ -457,7 +462,7 @@ export const App: React.FC = () => {
             900
           ),
         ];
-        if (isAndroidNative()) {
+        if (isNativeMobile()) {
           warmupTasks.push(
             withTimeout(
               getNativePermissionStatus().then((st) => {
@@ -928,6 +933,46 @@ export const App: React.FC = () => {
     [permStatus.isNativeAndroid, ingestRawEvents, showToast, switchTab]
   );
 
+  // iPhone 原生 Apple Vision 离线识别相册最新一张支付截屏并自动入账
+  const handleScanLatestScreenshotIOS = useCallback(async () => {
+    if (!isNativeMobile()) {
+      showToast('请在 iPhone 或安卓手机上使用离线截屏识账');
+      return;
+    }
+    setSyncing(true);
+    try {
+      await scanLatestScreenshotNow();
+      const events = await consumePendingNativeEvents();
+      ingestRawEvents(events, false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '未识别到有效账单截屏，请确认已授予相册读取权限');
+    } finally {
+      setSyncing(false);
+    }
+  }, [ingestRawEvents, showToast]);
+
+  // 响应 iOS 快捷指令（Shortcuts）扩展动作：敲击背面两下截屏识账 & 快捷指令传 OCR 文本直记
+  const handleShortcutAction = useCallback(
+    (action: ShortcutActionPayload) => {
+      if (action.kind === 'scan_latest') {
+        void handleScanLatestScreenshotIOS();
+        return;
+      }
+      if (action.kind === 'ocr_text') {
+        const rawEv: RawCapturedEvent = {
+          id: `ios_shortcut_ocr_${Date.now()}`,
+          source: 'notification',
+          packageOrSender: action.sourceLabel || 'iOS快捷指令OCR',
+          title: '快捷指令离线识账',
+          content: action.text,
+          timestamp: Date.now(),
+        };
+        ingestRawEvents([rawEv], false);
+      }
+    },
+    [handleScanLatestScreenshotIOS, ingestRawEvents]
+  );
+
   const handleScanSmsInRange = useCallback(
     async (startDateKey: string, endDateKey: string) => {
       if (!permStatus.isNativeAndroid) {
@@ -1021,14 +1066,14 @@ export const App: React.FC = () => {
         const needResumeLock =
           (v.mode === 'multi_user' && v.profiles.length > 0) ||
           (v.mode === 'passcode' && Boolean(v.singlePasswordHash)) ||
-          (s.biometricLockEnabled && s.biometricLockOnResume && isAndroidNative());
+          (s.biometricLockEnabled && s.biometricLockOnResume && isNativeMobile());
         if (
           needResumeLock &&
           !isAuthenticatingRef.current &&
           Date.now() - lastUnlockedAtRef.current > 3000
         ) {
           setIsLocked(true);
-          if (v.mode !== 'multi_user' && s.biometricLockEnabled && isAndroidNative()) {
+          if (v.mode !== 'multi_user' && s.biometricLockEnabled && isNativeMobile()) {
             window.setTimeout(() => {
               triggerBiometricUnlock();
             }, 200);
@@ -1036,6 +1081,7 @@ export const App: React.FC = () => {
         }
       },
       onShortcutPayload: ingestShortcutPayload,
+      onShortcutAction: handleShortcutAction,
     });
 
     // 原生悬浮窗确认入账 / 短信 / 通知入队时实时拉取，前台零延迟可见
@@ -1059,6 +1105,7 @@ export const App: React.FC = () => {
     refreshPermissions,
     syncPendingNative,
     ingestShortcutPayload,
+    handleShortcutAction,
     triggerBiometricUnlock,
     syncLiveRatesSilently,
   ]);
@@ -2035,6 +2082,7 @@ export const App: React.FC = () => {
               syncing={syncing}
               onScanSmsRange={handleScanSmsInRange}
               onSyncPendingEvents={() => syncPendingNative(false)}
+              onScanLatestScreenshotIOS={handleScanLatestScreenshotIOS}
               onImportCsvFile={handleImportCsvFile}
               onEditTransaction={(tx) => {
                 setEditingTx(tx);
@@ -2431,11 +2479,11 @@ export const App: React.FC = () => {
         onNotify={showToast}
       />
 
-      {/* 指纹 + 自定义密码 + 家庭多账号独立隐私空间锁屏 */}
+      {/* 面容 ID / 指纹 + 自定义密码 + 家庭多账号独立隐私空间锁屏 */}
       {isLocked && (
         <BiometricLockScreen
           vault={privacyVault}
-          biometricEnabled={state.settings.biometricLockEnabled && isAndroidNative()}
+          biometricEnabled={state.settings.biometricLockEnabled && isNativeMobile()}
           verifying={bioVerifying}
           errorMsg={bioError}
           onUnlockBiometric={triggerBiometricUnlock}

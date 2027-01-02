@@ -1,0 +1,100 @@
+name: Build iOS IPA (时光记本)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: '安装包版本标识（留空自动读取 Info.plist）'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: 编译 iOS 真机包 (Unsigned IPA)
+    runs-on: macos-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 构建前端与同步 Capacitor iOS 工程
+        run: |
+          npm run build
+          npx cap sync ios
+
+      - name: 检查 Xcode 环境与工程 Scheme
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/App/App.xcodeproj -list
+
+      - name: 解析 Swift Package 依赖（CapApp-SPM & Capacitor）
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -resolvePackageDependencies
+
+      - name: 编译 iOS Release 真机包（免开发者证书）
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: 打包标准自签侧载 IPA（支持 AltStore / SideStore / Sideloadly / 爱思助手）
+        id: pack
+        run: |
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/App.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "未找到编译产物：$APP_PATH"
+            exit 1
+          fi
+
+          VER="${{ github.event.inputs.version_label }}"
+          if [ -z "$VER" ]; then
+            VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" ios/App/App/Info.plist 2>/dev/null || echo "3.0.0")
+          fi
+
+          IPA_NAME="TimeBook-v${VER}-ios-unsigned.ipa"
+          rm -rf ios/ipa_stage
+          mkdir -p ios/ipa_stage/Payload
+          cp -R "$APP_PATH" ios/ipa_stage/Payload/App.app
+          (cd ios/ipa_stage && zip -qry "../${IPA_NAME}" Payload)
+
+          SHA256=$(shasum -a 256 "ios/${IPA_NAME}" | awk '{print $1}')
+          SIZE=$(stat -f%z "ios/${IPA_NAME}")
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=ios/${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          echo "IPA 打包完成: ${IPA_NAME} (${SIZE} bytes, SHA256=${SHA256})"
+
+      - name: 上传 iOS IPA 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: TimeBook-iOS-IPA
+          path: ${{ steps.pack.outputs.ipa_path }}
+          retention-days: 30

@@ -23,6 +23,7 @@ import {
   downloadApkUpdateNative,
   installDownloadedApkNative,
   isAndroidNative,
+  isIOSNative,
   openExternalUrlNative,
   openInstallPermissionSettingsNative,
 } from '../services/nativeBridge';
@@ -79,6 +80,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   if (!open || !updateInfo || typeof document === 'undefined') return null;
 
   const isNative = isAndroidNative();
+  const isIOS = isIOSNative();
 
   const triggerSystemInstall = async (apkPath: string) => {
     try {
@@ -97,6 +99,14 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   };
 
   const handleStartInAppDownload = async () => {
+    if (isIOS) {
+      const targetUrl = updateInfo.releasePageUrl || updateInfo.downloadCandidates[0]?.url;
+      if (targetUrl) {
+        void openExternalUrlNative(targetUrl);
+        onNotify('已为您打开新版发布页，可获取 iOS 最新安装包（账单与日记全部保留）');
+      }
+      return;
+    }
     if (!isNative) {
       const firstUrl =
         updateInfo.downloadCandidates[0]?.url || updateInfo.releasePageUrl;
@@ -254,11 +264,13 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
             <span className="inline-flex items-center gap-1.5 font-semibold min-w-0 truncate">
               <ShieldCheck size={14} className="shrink-0" />
               <span className="truncate">
-                国内多线路自动加速{updateInfo.sha256 ? ' · SHA-256 防篡改校验' : ''}
+                {isIOS
+                  ? '支持 TestFlight / AltStore / SideStore 无损更新'
+                  : `国内多线路自动加速${updateInfo.sha256 ? ' · SHA-256 防篡改校验' : ''}`}
               </span>
             </span>
             <span className="text-[10px] font-bold shrink-0 whitespace-nowrap">
-              无损覆盖升级
+              {isIOS ? '数据自动保留' : '无损覆盖升级'}
             </span>
           </div>
 
@@ -463,13 +475,19 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 }}
               >
                 <Download size={14} />
-                <span>{stage === 'error' ? '重新高速下载' : '软件内高速下载并安装'}</span>
+                <span>
+                  {isIOS
+                    ? '前往获取 iOS 最新版本'
+                    : stage === 'error'
+                    ? '重新高速下载'
+                    : '软件内高速下载并安装'}
+                </span>
               </button>
             </div>
           )}
 
           {/* 备用外部通道（不露仓库地址，仅作为极端网络兜底） */}
-          {stage !== 'downloading' && (updateInfo.downloadCandidates[0]?.url || updateInfo.releasePageUrl) && (
+          {!isIOS && stage !== 'downloading' && (updateInfo.downloadCandidates[0]?.url || updateInfo.releasePageUrl) && (
             <button
               type="button"
               onClick={() => {

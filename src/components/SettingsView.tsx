@@ -608,34 +608,35 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
 
   const handleToggleBiometricLock = async () => {
     setBioChecking(true);
+    const bioLabel = permStatus.isNativeIOS ? '面容 ID / 触控 ID' : '指纹';
     try {
       const support = await checkBiometricSupport();
       setBioStatusText(support.statusText);
 
       if (settings.biometricLockEnabled) {
         if (support.available) {
-          const auth = await authenticateWithBiometric('关闭指纹锁', '验一下本人指纹再关闭');
+          const auth = await authenticateWithBiometric(`关闭${bioLabel}锁`, `验一下${bioLabel}再关闭`);
           if (!auth.authenticated) {
-            onNotify(auth.error || '指纹没通过，没关闭');
+            onNotify(auth.error || `${bioLabel}没通过，没关闭`);
             return;
           }
         }
         onUpdateSettings({ biometricLockEnabled: false });
-        onNotify('已关闭指纹锁');
+        onNotify(`已关闭${bioLabel}锁`);
         return;
       }
 
       if (!support.available) {
-        onNotify(support.statusText || '这部手机暂不支持指纹识别');
+        onNotify(support.statusText || `这部手机暂不支持${bioLabel}识别`);
         return;
       }
 
-      const auth = await authenticateWithBiometric('开启指纹锁', '验完指纹后，以后打开软件需要指纹进入');
+      const auth = await authenticateWithBiometric(`开启${bioLabel}锁`, `验完${bioLabel}后，以后打开软件需要验证进入`);
       if (auth.authenticated) {
         onUpdateSettings({ biometricLockEnabled: true });
-        onNotify('指纹锁已开启');
+        onNotify(`${bioLabel}锁已开启`);
       } else {
-        onNotify(auth.error || '指纹没通过');
+        onNotify(auth.error || `${bioLabel}没通过`);
       }
     } finally {
       setBioChecking(false);
@@ -647,9 +648,19 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
       'neonledger://add?amount=28.5&type=expense&merchant=星巴克&account=微信支付&note=快捷指令';
     try {
       await navigator.clipboard.writeText(sample);
-      onNotify('已复制苹果快捷指令链接');
+      onNotify('已复制苹果快捷指令记账链接');
     } catch {
       onNotify('复制失败，请手动长按复制');
+    }
+  };
+
+  const handleCopyIosScanScheme = async () => {
+    const sample = 'neonledger://scan-latest';
+    try {
+      await navigator.clipboard.writeText(sample);
+      onNotify('已复制「一键识最新截屏」快捷指令链接！配到敲击背面两下即可 1 秒记账');
+    } catch {
+      onNotify('复制失败，请手动复制：neonledger://scan-latest');
     }
   };
 
@@ -827,7 +838,7 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 flex-nowrap">
                   <span className="text-sm font-bold whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
-                    {t('settings.fingerprint')}
+                    {permStatus.isNativeIOS ? '面容 ID / 触控 ID 解锁' : t('settings.fingerprint')}
                   </span>
                   {settings.biometricLockEnabled && (
                     <span
@@ -837,12 +848,14 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
                         color: 'var(--neon-income)',
                       }}
                     >
-                      {t('settings.fpBadge')}
+                      {permStatus.isNativeIOS ? '已开启' : t('settings.fpBadge')}
                     </span>
                   )}
                 </div>
                 <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {t('settings.fingerprintDesc')}
+                  {permStatus.isNativeIOS
+                    ? '进入应用验证面容 ID / 触控 ID，守护隐私账本与手绘日记'
+                    : t('settings.fingerprintDesc')}
                 </div>
               </div>
             </div>
@@ -872,7 +885,11 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
             >
               <span className="flex items-center gap-1.5 min-w-0" style={{ color: 'var(--text-secondary)' }}>
                 <Lock size={13} className="shrink-0" style={{ color: 'var(--neon-primary)' }} />
-                <span className="truncate">切去别的软件再回来时重新验指纹</span>
+                <span className="truncate">
+                  {permStatus.isNativeIOS
+                    ? '切去别的软件再回来时重新验证面容 ID'
+                    : '切去别的软件再回来时重新验指纹'}
+                </span>
               </span>
               <input
                 type="checkbox"
@@ -1617,14 +1634,16 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* 3. 自动记账与三指截屏 */}
+      {/* 3. 自动记账与截屏识图（自动区分 iOS 与 Android 原生能力） */}
       <div className="neon-card overflow-hidden">
         {renderSectionHeader(
           'auto',
           <Cpu size={17} />,
-          t('settings.autoTitle'),
+          permStatus.isNativeIOS ? 'iPhone 快捷识图与自动记账' : t('settings.autoTitle'),
           permStatus.isNativeAndroid
             ? `已开 ${activeAutoCount}/3 项 · 截屏 / 通知 / 短信`
+            : permStatus.isNativeIOS
+            ? `${permStatus.mediaImagesPermissionGranted ? '相册已开启' : '未开相册'} · Apple Vision 离线识屏 & 快捷指令`
             : '截屏识图、通知栏与银行短信自动记账'
         )}
         {openSections.auto && (
@@ -1653,13 +1672,15 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
                 <div className="flex items-start gap-1.5 min-w-0 leading-relaxed">
                   <AlertTriangle size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--neon-warn)' }} />
                   <span>
-                    相册权限选成了「仅部分照片」，新截屏读不到！点右侧去改成<strong>「始终全部允许」</strong>。
+                    相册权限选成了「仅部分照片」，新截屏读不到！点右侧去改成<strong>「完全访问 / 始终全部允许」</strong>。
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={async () => {
-                    if (permStatus.isNativeAndroid) await openAppDetailsSettings();
+                    if (permStatus.isNativeAndroid || permStatus.isNativeIOS) {
+                      await openAppDetailsSettings();
+                    }
                   }}
                   className="px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 whitespace-nowrap cursor-pointer"
                   style={{ background: 'var(--neon-warn)', color: '#FFFFFF' }}
@@ -1669,6 +1690,183 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
               </div>
             )}
 
+            {/* ===== iOS 专属：Apple Vision 离线截屏识账 + 敲击背面两下 3 步无感记账 ===== */}
+            {permStatus.isNativeIOS ? (
+              <>
+                <div
+                  className="p-3 rounded-2xl space-y-2.5"
+                  style={{
+                    background: 'color-mix(in srgb, var(--neon-primary) 8%, var(--bg-input))',
+                    border: '1px solid color-mix(in srgb, var(--neon-primary) 34%, transparent)',
+                  }}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Camera size={16} className="shrink-0 mt-0.5" style={{ color: 'var(--neon-primary)' }} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                        Apple Vision 纯离线截屏识账
+                      </div>
+                      <div className="text-[10.5px] leading-relaxed mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        直接调用 iPhone 原生 Vision 引擎在本地识别刚截的微信/支付宝/银行账单图（0 上传云端、0 第三方流量）
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await requestMediaImagesPermission();
+                        onRefreshPermissions();
+                        onNotify(ok ? '相册权限已开好，点旁边即可测试离线识账！' : '还没开启相册权限');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                      style={{
+                        background: permStatus.mediaImagesPermissionGranted
+                          ? 'color-mix(in srgb, var(--neon-income) 18%, transparent)'
+                          : 'var(--neon-primary)',
+                        color: permStatus.mediaImagesPermissionGranted
+                          ? 'var(--neon-income)'
+                          : 'var(--on-neon-primary)',
+                      }}
+                    >
+                      {permStatus.mediaImagesPermissionGranted ? '1. 读相册 ✓' : '1. 开启读相册'}
+                    </button>
+
+                    {(permStatus.mediaImagesPermissionGranted || permStatus.mediaImagesPartialOnly) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await scanLatestScreenshotNow();
+                            onNotify('正在离线识别最新截屏，识别成功后将自动入账');
+                          } catch (err) {
+                            onNotify(err instanceof Error ? err.message : '未识别到账单截屏');
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                        style={{
+                          background: 'var(--bg-card-solid)',
+                          color: 'var(--neon-primary)',
+                          border: '1px solid var(--border-strong)',
+                        }}
+                      >
+                        2. 测一下刚截的图
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const next = !diagOpen;
+                        setDiagOpen(next);
+                        if (next) await loadCaptureDiagnostics();
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                      style={{
+                        background: 'var(--bg-card-solid)',
+                        color: 'var(--text-secondary)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      {diagOpen ? '收起日志' : '识别日志'}
+                    </button>
+                  </div>
+
+                  {diagOpen && (
+                    <div
+                      className="motion-expand p-2.5 rounded-xl text-[10.5px] space-y-1.5"
+                      style={{
+                        background: 'var(--bg-card-solid)',
+                        border: '1px solid var(--border-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                          Vision 离线引擎状态
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void loadCaptureDiagnostics()}
+                          className="text-[10px] font-semibold cursor-pointer"
+                          style={{ color: 'var(--neon-primary)' }}
+                        >
+                          刷新
+                        </button>
+                      </div>
+                      {diagInfo ? (
+                        <>
+                          <div className="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
+                            <span>引擎就绪：{diagInfo.serviceRunning ? '正常 ✓' : '未就绪 ✗'}</span>
+                            <span>相册权限：{diagInfo.hasMediaPermission ? '已授 ✓' : '未授 ✗'}</span>
+                          </div>
+                          {diagInfo.logs.length > 0 ? (
+                            <div className="space-y-0.5 font-mono text-[10px] pt-1" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                              {diagInfo.logs.slice().reverse().map((line, i) => (
+                                <div key={i} className="break-all" style={{ color: 'var(--text-muted)' }}>
+                                  {line}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div style={{ color: 'var(--text-muted)' }}>暂无识别记录</div>
+                          )}
+                        </>
+                      ) : (
+                        <div style={{ color: 'var(--text-muted)' }}>读取中…</div>
+                      )}
+                    </div>
+                  )}
+
+                  <label
+                    className="flex items-center justify-between gap-2 text-[11px] pt-2 cursor-pointer"
+                    style={{ borderTop: '1px solid var(--border-subtle)' }}
+                  >
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      识别入账后顺手删掉这张截屏（系统会弹窗确认）
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={settings.deleteScreenshotDefault}
+                      onChange={(e) => onUpdateSettings({ deleteScreenshotDefault: e.target.checked })}
+                      className="accent-indigo-500 cursor-pointer shrink-0"
+                    />
+                  </label>
+                </div>
+
+                {/* 敲击背面两下 / 操作按钮 1 秒快捷指令教程 */}
+                <div
+                  className="p-3 rounded-2xl space-y-2"
+                  style={{ background: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                      <Smartphone size={14} style={{ color: 'var(--neon-primary)' }} />
+                      敲击背面两下 · 1 秒无感截屏记账
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyIosScanScheme}
+                      className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                      style={{
+                        background: 'var(--neon-primary)',
+                        color: 'var(--on-neon-primary)',
+                      }}
+                    >
+                      <Copy size={11} />
+                      复制指令链接
+                    </button>
+                  </div>
+                  <ol className="text-[10.5px] leading-relaxed space-y-1 pl-4 list-decimal" style={{ color: 'var(--text-secondary)' }}>
+                    <li>打开系统「快捷指令」App → 点右上角 + 新建指令</li>
+                    <li>依次添加「截屏」→「存储到相簿」→「打开 URL」，粘贴 <code className="font-mono font-semibold" style={{ color: 'var(--neon-primary)' }}>neonledger://scan-latest</code></li>
+                    <li>在 iPhone「设置 → 辅助功能 → 触控 → 轻点背面 → 轻点两下」（或操作按钮）选中刚建的指令即可！</li>
+                  </ol>
+                </div>
+              </>
+            ) : (
+              <>
             {/* 三指截屏自动记账 */}
             <div
               className="p-3 rounded-2xl space-y-2.5"
@@ -2055,6 +2253,8 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
                 {syncing ? '读取中...' : '立即补读'}
               </button>
             </div>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -2843,25 +3043,42 @@ const SettingsViewImpl: React.FC<SettingsViewProps> = ({
                   <Smartphone size={14} style={{ color: 'var(--neon-primary)' }} />
                   苹果手机快捷指令记账
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCopyIosScheme}
-                  className="px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-                  style={{
-                    background: 'var(--bg-elevated)',
-                    color: 'var(--neon-primary)',
-                    border: '1px solid var(--border-subtle)',
-                  }}
-                >
-                  <Copy size={11} />
-                  复制
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCopyIosScanScheme}
+                    className="px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    style={{
+                      background: 'var(--neon-primary)',
+                      color: 'var(--on-neon-primary)',
+                    }}
+                  >
+                    <Copy size={11} />
+                    识截屏指令
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyIosScheme}
+                    className="px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    style={{
+                      background: 'var(--bg-elevated)',
+                      color: 'var(--neon-primary)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <Copy size={11} />
+                    传参直记
+                  </button>
+                </div>
               </div>
               <div
-                className="p-2 rounded-lg text-[10px] font-mono break-all"
+                className="p-2 rounded-lg text-[10px] font-mono break-all space-y-1"
                 style={{ background: 'var(--bg-elevated)', color: 'var(--neon-primary)' }}
               >
-                neonledger://add?amount=28.5&type=expense&merchant=星巴克&account=微信支付
+                <div>neonledger://scan-latest</div>
+                <div style={{ color: 'var(--text-muted)' }}>
+                  neonledger://add?amount=28.5&amp;type=expense&amp;merchant=星巴克&amp;account=微信支付
+                </div>
               </div>
             </div>
 

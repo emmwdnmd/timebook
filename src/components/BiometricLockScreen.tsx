@@ -15,6 +15,7 @@ import {
   PrivacyVaultConfig,
 } from '../services/privacyVault';
 import { hapticLight } from '../services/haptics';
+import { isIOSNative } from '../services/nativeBridge';
 import { useI18n } from '../i18n';
 
 interface BiometricLockScreenProps {
@@ -37,6 +38,7 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
   onUnlockMultiUser,
 }) => {
   const { t } = useI18n();
+  const isIOS = isIOSNative();
   const isMultiUser = vault.mode === 'multi_user' && vault.profiles.length > 0;
   const isPasscode = vault.mode === 'passcode' && Boolean(vault.singlePasswordHash);
 
@@ -148,7 +150,11 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
               {isMultiUser
                 ? t('lock.multiDesc')
                 : isPasscode
-                ? t('lock.singleDesc')
+                ? isIOS
+                  ? '请输入自定义密码或使用面容 ID / 触控 ID 验证进入'
+                  : t('lock.singleDesc')
+                : isIOS
+                ? '请验证本人面容 ID 或触控 ID 以访问您的财务数据'
                 : t('lock.bioDesc')}
             </p>
           </div>
@@ -280,7 +286,7 @@ export const BiometricLockScreen: React.FC<BiometricLockScreenProps> = ({
             }}
           >
             <Fingerprint size={16} />
-            <span>{verifying ? '…' : t('lock.bioBtn')}</span>
+            <span>{verifying ? '…' : isIOS ? '验证面容 ID / 触控 ID 解锁' : t('lock.bioBtn')}</span>
           </button>
         )}
 
