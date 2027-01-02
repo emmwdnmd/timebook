@@ -1,9 +1,11 @@
 # 时光记本（TimeBook） v3.0.0
 
 > **把冷冰冰的记账，变成有温度的离线生活手账。**
-> 一款**本地优先、纯离线核心、零云端追踪**的跨平台自动记账、多币种独立资产管理、水彩手绘日记绘本与 3D 萌宠陪伴应用（完整兼容小屏手机、全面屏、折叠屏与横竖屏平板，内置 5 种主流语言纯离线即时切换，同步维护 iOS Capacitor 工程与快捷指令记账方案）。
+> 一款**本地优先、纯离线核心、零云端追踪**的跨平台自动记账、多币种独立资产管理、水彩手绘日记绘本与 3D 萌宠陪伴应用（完整支持 **Android 手机/折叠屏/平板** 与 **iOS iPhone/iPad** 双端原生体验，内置 5 种主流语言纯离线即时切换）。
 
-> **安装包下载**：请前往本仓库右侧 **[Releases](https://github.com/emmwdnmd/timebook/releases)** 页面下载最新版 `TimeBook-v3.0.0-android.apk`；已安装 `v2.2.0+` 后，可直接在软件内 `设置 → 关于时光记本 → 检查更新` 享受**中国大陆多源高速下载 + SHA-256 防篡改校验 + 一键安装**！
+> **双端安装包与手册下载**：
+> - **Android 安装包**：前往右侧 **[Releases](https://github.com/emmwdnmd/timebook/releases)** 下载 `TimeBook-v3.0.0-android.apk`（`v2.2.0+` 支持软件内中国大陆免梯子高速更新与 SHA-256 校验一键安装）。
+> - **iOS 安装包（iPhone / iPad，无需 Mac 免费安装）**：前往 **[Releases](https://github.com/emmwdnmd/timebook/releases)** 下载 `TimeBook-v3.0.0-ios-unsigned.ipa`，配套保姆级安装与使用教程请看 👉 **[《iOS 安装与使用操作手册》](docs/iOS安装与使用操作手册.md)**。
 
 ---
 
@@ -47,6 +49,12 @@
 - **手机 / 折叠屏 / 平板优雅适配**：开启 Android `resizeableActivity` 全尺寸适配，新增 4 档响应断点——小屏手机（≤375px）紧凑防挤，折叠屏/平板（≥700px/1024px）自动启用**居中限宽液态底栏、居中悬浮弹窗与设置/日历双栏工作台**；
 - **纯离线 5 语种即时切换**：内置**简体中文 / 繁體中文 / English / 日本語 / 한국어**，含底部导航、资产卡、日历周标、分类与账户本地化以及 8 页互动新手指南，且每个家庭隐私账号独立保存各自语言；
 - **5 重零串账安全防护 + 每晚滚动备份**：空间物理分库 + 局域网双密钥校验 + 跨账本 ID 碰撞防覆盖隔离 + 切账号/锁屏自动停局域网服务并隐藏底层 DOM + 备份导入数据清洗；每晚自动“先写新→验真→换指针→删昨晚旧档”永远只占 1 份空间，删账本/删账号均可自由勾选是否同步清理备份。
+
+### 8. iOS（iPhone / iPad）原生全链路适配与云端自动出包
+- **纯离线 Apple Vision 截屏识账 + 敲击背面两下**：原生集成苹果 `Vision` 文字识别框架（0 第三方模型体积、0 云端上传），搭配 `neonledger://scan-latest` / `neonledger://ocr?text=...` / `neonledger://add?...` 快捷指令，敲两下 iPhone 背面即可 1 秒自动截屏入账；
+- **iPhone ↔ Android 跨平台免服务器局域网共账**：原生 Bonjour（`_neonledger._tcp`）+ `NWListener` 与安卓端协议 100% 互通，iPhone 与安卓连同一个 Wi-Fi 即可互相发现、6 位配对码加密同步；
+- **苹果原生质感全补齐**：Face ID / Touch ID + 锁屏密码解锁、Taptic Engine 线性马达微震动、AirPrint 多尺寸（A4/B5/A5/A6）彩印与真 PDF 生成、系统相册保存、导出到「文件」App / AirDrop、暖杏鎏金启动屏与灵动岛安全区精准适配；
+- **保姆级手册与云端编译**：详见 [docs/iOS安装与使用操作手册.md](docs/iOS安装与使用操作手册.md)，仓库内置 `.github/workflows/build-ios.yml` 支持 GitHub Actions `macos-latest` 一键云端打出未签名 `.ipa`。
 
 ---
 
@@ -145,6 +153,7 @@
 - **前端**：React 19 + TypeScript + Vite 8 + Tailwind CSS 4 + Three.js + Lucide Icons
 - **跨端容器**：Capacitor 9（Android / iOS）
 - **Android 原生层**：Java（ML Kit 中文离线 OCR、FileObserver + MediaStore 双通道监听、通知/短信监听、`AlarmManager` 强闹钟、`BiometricPrompt` 指纹锁、局域网 NSD/Socket 双向同步、原生多尺寸彩印与 `MediaStore.Downloads` 文档导出）
+- **iOS 原生层**：纯 Swift SPM 插件（Apple `Vision` 离线中文 OCR、`Bonjour` + `NWListener` 跨平台局域网同步、`LocalAuthentication` 面容/触控 ID、`URLSession` 原生 HTTPS、`UIGraphicsPDFRenderer` + `AirPrint` 多尺寸彩印、`PHPhotoLibrary` / `UIActivityViewController` 与 Taptic Engine 线性马达触感）
 
 ```bash
 npm install
